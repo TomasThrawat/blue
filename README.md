@@ -26,3 +26,9 @@ Blue is independent and is not a fork. The Minim repository contains account/clo
 
 ## Build
 Open in Android Studio with JDK 17 and Android SDK 35. GitHub Actions builds the debug APK.
+
+
+## YouTube Music account (liked music)
+- Connect YouTube Music opens a Google sign-in WebView and keeps the web session in private app storage (backups are disabled). Disconnect in Library clears it.
+- The Library shows your YouTube Music "Liked music" playlist (all pages, not capped at 1,000) using the unofficial YouTube Music web API, which can change without notice.
+- Offline downloads are not implemented in Blue: "Download in YouTube Music" opens the official Liked music playlist in the YouTube Music app, where its own download feature applies.

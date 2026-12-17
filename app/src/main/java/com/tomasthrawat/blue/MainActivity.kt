@@ -170,6 +170,51 @@ private fun BlueApp() {
             }
     }
 
+    val loadMusicLikes: () -> Unit = {
+        loading = true
+        accountStatus = "Loading your liked songs…"
+        scope.launch {
+            try {
+                val songs = withContext(Dispatchers.IO) {
+                    YouTubeMusicLikesRepository.fetchLikedSongs(context.applicationContext)
+                }
+                remoteLikes = songs.map { s ->
+                    Track(
+                        id = "ytm:${s.videoId}",
+                        title = s.title,
+                        artist = s.artist,
+                        album = "Liked song",
+                        tint = Color(0xFF55458B),
+                        duration = s.duration ?: "—",
+                        videoId = s.videoId
+                    )
+                }
+                current = 0
+                accountStatus = "Connected · ${songs.size} liked songs"
+            } catch (error: Exception) {
+                accountStatus = "Could not load liked songs: ${error.message ?: "unknown error"}"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    val musicLoginLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) loadMusicLikes()
+        else accountStatus = "YouTube Music login was cancelled."
+    }
+
+    val connectMusic: () -> Unit = {
+        if (YouTubeMusicSession.isLoggedIn(context)) loadMusicLikes()
+        else musicLoginLauncher.launch(Intent(context, YouTubeMusicLoginActivity::class.java))
+    }
+
+    LaunchedEffect(Unit) {
+        if (YouTubeMusicSession.isLoggedIn(context)) loadMusicLikes()
+    }
+
     val catalogue = remoteLikes ?: demoTracks
     val safeCurrent = current.coerceIn(0, catalogue.lastIndex.coerceAtLeast(0))
     val song = selectedSearchTrack ?: (catalogue.getOrNull(safeCurrent) ?: demoTracks.first())
@@ -234,7 +279,7 @@ private fun BlueApp() {
                         catalogue = catalogue,
                         accountStatus = accountStatus,
                         loading = loading,
-                        onConnect = connectYouTube,
+                        onConnect = connectMusic,
                         onPlay = { index -> current = index; playing = false; expanded = true },
                         onLibrary = { if (tab != 2) { tab = 2; tabHistory = tabHistory + 2 } }
                     )
@@ -264,7 +309,16 @@ private fun BlueApp() {
                         likedTracks,
                         onPlay = { track -> current = catalogue.indexOf(track).coerceAtLeast(0); playing = false; expanded = true },
                         onLike = { id -> likedIds = if (id in likedIds) likedIds - id else likedIds + id },
-                        onPlayAll = { if (catalogue.isNotEmpty()) { current = 0; playing = false; expanded = true } }
+                        onPlayAll = { if (catalogue.isNotEmpty()) { current = 0; playing = false; expanded = true } },
+                        onOpenOfficial = {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/playlist?list=LM")))
+                        },
+                        onDisconnect = {
+                            YouTubeMusicSession.clear(context)
+                            remoteLikes = null
+                            current = 0
+                            accountStatus = "Not connected"
+                        }
                     )
                 }
             }
@@ -316,7 +370,7 @@ private fun HomeScreen(
         }
         item {
             Text("YouTube account · $accountStatus", color = Muted, fontSize = 11.sp)
-            Text("Liked videos may include non-music videos.", color = Muted.copy(alpha = .7f), fontSize = 10.sp)
+            Text("Liked music from your YouTube Music account.", color = Muted.copy(alpha = .7f), fontSize = 10.sp)
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -440,7 +494,9 @@ private fun LibraryScreen(
     likedTracks: List<Track>,
     onPlay: (Track) -> Unit,
     onLike: (String) -> Unit,
-    onPlayAll: () -> Unit
+    onPlayAll: () -> Unit,
+    onOpenOfficial: () -> Unit,
+    onDisconnect: () -> Unit
 ) {
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
@@ -453,12 +509,21 @@ private fun LibraryScreen(
             Icon(Icons.Default.Favorite, null, tint = Color.White, modifier = Modifier.size(30.dp))
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text("Liked videos", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text("Liked music", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Text("${likedTracks.size} items", color = Color(0xFFD8D0F2), fontSize = 12.sp)
             }
             Icon(Icons.Default.PlayArrow, null, tint = Color.White)
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilledTonalButton(onClick = onOpenOfficial, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.Download, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Download in YouTube Music", fontSize = 11.sp)
+            }
+            TextButton(onClick = onDisconnect) { Text("Disconnect", color = Muted, fontSize = 11.sp) }
+        }
+        Spacer(Modifier.height(12.dp))
         if (likedTracks.isEmpty()) Text("No liked items loaded.", color = Muted)
         else LazyColumn { items(likedTracks) { track ->
             TrackRow(
