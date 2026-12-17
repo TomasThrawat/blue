@@ -275,6 +275,7 @@ private fun HomeScreen(
 
 @Composable
 private fun SearchScreen(modifier: Modifier, catalogue: List<Track>, onPlay: (Int) -> Unit) {
+    val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     val matches = remember(query, catalogue) {
         catalogue.filter { it.title.contains(query, true) || it.artist.contains(query, true) || it.album.contains(query, true) }
@@ -283,6 +284,12 @@ private fun SearchScreen(modifier: Modifier, catalogue: List<Track>, onPlay: (In
         Spacer(Modifier.height(20.dp))
         Text("Discover", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Text("Search your loaded catalogue", color = Muted, fontSize = 13.sp)
+        Spacer(Modifier.height(12.dp))
+        Button(onClick = { context.startActivity(Intent(context, LocalMusicActivity::class.java)) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+            Icon(Icons.Default.FolderOpen, null)
+            Spacer(Modifier.width(8.dp))
+            Text("Open music on this device")
+        }
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Search, null, tint = Purple)
