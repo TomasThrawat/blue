@@ -32,3 +32,8 @@ Open in Android Studio with JDK 17 and Android SDK 35. GitHub Actions builds the
 - Connect YouTube Music opens a Google sign-in WebView and keeps the web session in private app storage (backups are disabled). Disconnect in Library clears it.
 - The Library shows your YouTube Music "Liked music" playlist (all pages, not capped at 1,000) using the unofficial YouTube Music web API, which can change without notice.
 - Offline downloads are not implemented in Blue: "Download in YouTube Music" opens the official Liked music playlist in the YouTube Music app, where its own download feature applies.
+
+## Device music and downloads
+- The Device tab imports audio through Android's system document picker and plays selected local files with AndroidX Media3 ExoPlayer.
+- Direct HTTPS audio-file URLs can be queued with Android DownloadManager and saved under the public `Music/Blue` folder. Only use URLs for files you own or are authorized to download.
+- YouTube and YouTube Music page URLs are not direct audio-file downloads; YouTube Music playback and offline downloads remain in the official app.

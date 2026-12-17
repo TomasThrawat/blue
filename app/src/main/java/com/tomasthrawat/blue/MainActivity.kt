@@ -260,8 +260,8 @@ private fun BlueApp() {
                         })
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).clip(RoundedCornerShape(28.dp)).background(Color(0xFF061735)).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
-                        val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic)
-                        val names = listOf("Home", "Search", "Library")
+                        val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic, Icons.Default.FolderOpen)
+                        val names = listOf("Home", "Search", "Library", "Device")
                         icons.forEachIndexed { index, icon ->
                             Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).clickable {
                                 if (tab != index) { tab = index; tabHistory = tabHistory + index }
@@ -304,7 +304,7 @@ private fun BlueApp() {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
                         },
                     )
-                    else -> LibraryScreen(
+                    2 -> LibraryScreen(
                         Modifier.padding(padding),
                         likedTracks,
                         onPlay = { track -> current = catalogue.indexOf(track).coerceAtLeast(0); playing = false; expanded = true },
@@ -320,6 +320,7 @@ private fun BlueApp() {
                             accountStatus = "Not connected"
                         }
                     )
+                    else -> DeviceMusicScreen(Modifier.padding(padding))
                 }
             }
         }
