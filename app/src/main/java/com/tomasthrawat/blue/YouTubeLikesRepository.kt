@@ -19,6 +19,50 @@ object YouTubeLikesRepository {
     private const val MAX_PAGES = 20
     private val client = OkHttpClient()
 
+    fun searchVideos(accessToken: String, query: String): List<YouTubeLikedVideo> {
+        if (query.isBlank()) return emptyList()
+        val url = "https://youtube.googleapis.com/youtube/v3/search".toHttpUrl().newBuilder()
+            .addQueryParameter("part", "snippet")
+            .addQueryParameter("q", query)
+            .addQueryParameter("type", "video")
+            .addQueryParameter("maxResults", "25")
+            .addQueryParameter("safeSearch", "moderate")
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        val payload = client.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException("YouTube search API error ${response.code}: ${body.take(220)}")
+            }
+            JSONObject(body)
+        }
+        val items = payload.optJSONArray("items") ?: return emptyList()
+        return buildList {
+            for (index in 0 until items.length()) {
+                val item = items.optJSONObject(index) ?: continue
+                val id = item.optJSONObject("id")?.optString("videoId").orEmpty()
+                val snippet = item.optJSONObject("snippet") ?: continue
+                if (id.isBlank()) continue
+                val thumbnails = snippet.optJSONObject("thumbnails")
+                val thumbnail = thumbnails?.optJSONObject("medium")?.optString("url")
+                    ?.takeIf { !it.isNullOrBlank() }
+                    ?: thumbnails?.optJSONObject("default")?.optString("url").orEmpty()
+                add(
+                    YouTubeLikedVideo(
+                        videoId = id,
+                        title = snippet.optString("title", "Untitled"),
+                        channelTitle = snippet.optString("channelTitle", "Unknown channel"),
+                        thumbnailUrl = thumbnail
+                    )
+                )
+            }
+        }
+    }
+
     fun fetchLikedVideos(accessToken: String): List<YouTubeLikedVideo> {
         val result = mutableListOf<YouTubeLikedVideo>()
         var pageToken: String? = null

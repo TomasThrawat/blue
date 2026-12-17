@@ -78,10 +78,12 @@ private fun BlueApp() {
     var expanded by remember { mutableStateOf(false) }
     var likedIds by remember { mutableStateOf(setOf("1","3","5")) }
     var remoteLikes by remember { mutableStateOf<List<Track>?>(null) }
+    var youtubeAccessToken by remember { mutableStateOf<String?>(null) }
     var accountStatus by remember { mutableStateOf("Not connected") }
     var loading by remember { mutableStateOf(false) }
 
     val loadLikes: (String) -> Unit = { accessToken ->
+        youtubeAccessToken = accessToken
         loading = true
         accountStatus = "Loading YouTube likes…"
         scope.launch {
@@ -207,9 +209,20 @@ private fun BlueApp() {
                         onPlay = { index -> current = index; playing = false; expanded = true },
                         onLibrary = { tab = 2 }
                     )
-                    1 -> SearchScreen(Modifier.padding(padding), catalogue) { index ->
-                        current = index; playing = false; expanded = true
-                    }
+                    1 -> SearchScreen(
+                        modifier = Modifier.padding(padding),
+                        catalogue = catalogue,
+                        accessToken = youtubeAccessToken,
+                        onOpenVideo = { videoId ->
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/watch?v=$videoId"))
+                            context.startActivity(intent)
+                        },
+                        onPlayLocal = { track ->
+                            current = catalogue.indexOf(track).coerceAtLeast(0)
+                            playing = false
+                            expanded = true
+                        }
+                    )
                     else -> LibraryScreen(
                         Modifier.padding(padding),
                         likedTracks,
@@ -274,27 +287,113 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun SearchScreen(modifier: Modifier, catalogue: List<Track>, onPlay: (Int) -> Unit) {
+private fun SearchScreen(
+    modifier: Modifier,
+    catalogue: List<Track>,
+    accessToken: String?,
+    onOpenVideo: (String) -> Unit,
+    onPlayLocal: (Track) -> Unit
+) {
     var query by remember { mutableStateOf("") }
-    val matches = remember(query, catalogue) {
-        catalogue.filter { it.title.contains(query, true) || it.artist.contains(query, true) || it.album.contains(query, true) }
+    var results by remember { mutableStateOf<List<YouTubeLikedVideo>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var searched by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val localMatches = remember(query, catalogue) {
+        catalogue.filter {
+            it.title.contains(query, true) || it.artist.contains(query, true) || it.album.contains(query, true)
+        }
     }
+
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
         Text("Discover", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Text("Search your loaded catalogue", color = Muted, fontSize = 13.sp)
+        Text("Search YouTube music videos", color = Muted, fontSize = 13.sp)
         Spacer(Modifier.height(18.dp))
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Icon(Icons.Default.Search, null, tint = Purple)
             Spacer(Modifier.width(10.dp))
-            BasicTextField(query, { query = it }, Modifier.weight(1f), singleLine = true,
+            BasicTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
                 textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 14.sp),
-                decorationBox = { inner -> if (query.isEmpty()) Text("Songs, artists or albums", color = Muted, fontSize = 14.sp); inner() })
-            if (query.isNotEmpty()) IconButton(onClick = { query = "" }, modifier = Modifier.size(24.dp)) { Icon(Icons.Default.Close, null, tint = Muted) }
+                decorationBox = { inner ->
+                    if (query.isEmpty()) Text("Songs, artists or albums", color = Muted, fontSize = 14.sp)
+                    inner()
+                }
+            )
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { query = ""; results = emptyList(); searched = false; error = null },
+                    modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Default.Close, null, tint = Muted)
+                }
+            }
         }
-        Spacer(Modifier.height(14.dp))
-        if (matches.isEmpty()) Text("No matches.", color = Muted)
-        else LazyColumn { items(matches) { track -> TrackRow(track, { onPlay(catalogue.indexOf(track)) }) } }
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = {
+                if (accessToken.isNullOrBlank()) {
+                    error = "Connect your YouTube account from Home before searching."
+                } else if (query.isNotBlank()) {
+                    scope.launch {
+                        loading = true
+                        searched = true
+                        error = null
+                        try {
+                            results = withContext(Dispatchers.IO) {
+                                YouTubeLikesRepository.searchVideos(accessToken, query.trim())
+                            }
+                        } catch (e: Exception) {
+                            error = e.message ?: "YouTube search failed."
+                            results = emptyList()
+                        } finally {
+                            loading = false
+                        }
+                    }
+                }
+            },
+            enabled = !loading && query.isNotBlank(),
+            colors = ButtonDefaults.buttonColors(containerColor = Purple)
+        ) {
+            if (loading) CircularProgressIndicator(Modifier.size(17.dp), color = Color.White, strokeWidth = 2.dp)
+            else Icon(Icons.Default.Search, null)
+            Spacer(Modifier.width(8.dp))
+            Text(if (loading) "Searching…" else "Search YouTube")
+        }
+        Spacer(Modifier.height(12.dp))
+        when {
+            error != null -> Text(error!!, color = Color(0xFFFFA6A6), fontSize = 12.sp)
+            !searched && accessToken.isNullOrBlank() -> Text(
+                "Connect your Google account to search YouTube. Local catalogue matches are shown below.",
+                color = Muted, fontSize = 12.sp
+            )
+            searched && !loading && results.isEmpty() -> Text("No YouTube results found.", color = Muted)
+        }
+        if (results.isNotEmpty()) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                items(results, key = { it.videoId }) { video ->
+                    val track = Track(
+                        id = "yt-search:${video.videoId}",
+                        title = video.title,
+                        artist = video.channelTitle,
+                        album = "YouTube search result",
+                        tint = Color(0xFF55458B),
+                        duration = "—",
+                        videoId = video.videoId
+                    )
+                    TrackRow(track, { onOpenVideo(video.videoId) })
+                }
+            }
+        } else if (accessToken.isNullOrBlank() && localMatches.isNotEmpty()) {
+            LazyColumn { items(localMatches, key = { it.id }) { track -> TrackRow(track, { onPlayLocal(track) }) } }
+        }
     }
 }
 
