@@ -2,22 +2,28 @@ package com.tomasthrawat.blue
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -30,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -76,6 +83,7 @@ private fun BlueApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
+    var tabHistory by remember { mutableStateOf(listOf(0)) }
     var current by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
@@ -166,7 +174,18 @@ private fun BlueApp() {
     val song = selectedSearchTrack ?: (catalogue.getOrNull(safeCurrent) ?: demoTracks.first())
     val likedTracks = remoteLikes ?: demoTracks.filter { it.id in likedIds }
 
-    MaterialTheme(colorScheme = darkColorScheme(primary = Purple, background = Bg, surface = Panel)) {
+    val appColors = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) dynamicDarkColorScheme(context) else darkColorScheme(primary = Purple, background = Bg, surface = Panel)
+    MaterialTheme(colorScheme = appColors) {
+        BackHandler {
+            when {
+                expanded -> { expanded = false; selectedSearchTrack = null }
+                tabHistory.size > 1 -> {
+                    tabHistory = tabHistory.dropLast(1)
+                    tab = tabHistory.last()
+                }
+                else -> Unit // Keep the root screen open; a back gesture must not exit the app.
+            }
+        }
         if (expanded) {
             PlayerScreen(
                 song = song,
@@ -185,7 +204,7 @@ private fun BlueApp() {
                 }
             )
         } else {
-            Scaffold(containerColor = Bg, bottomBar = {
+            Scaffold(containerColor = MaterialTheme.colorScheme.background, bottomBar = {
                 Column {
                     if (catalogue.isNotEmpty()) {
                         MiniPlayer(song, playing, { expanded = true }, { playing = !playing }, {
@@ -194,12 +213,21 @@ private fun BlueApp() {
                             playing = false
                         })
                     }
-                    NavigationBar(containerColor = Color(0xFF11101F)) {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                         val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic)
                         val names = listOf("Home", "Search", "Library")
                         icons.forEachIndexed { index, icon ->
-                            NavigationBarItem(selected = tab == index, onClick = { tab = index },
-                                icon = { Icon(icon, names[index]) }, label = { Text(names[index]) })
+                            NavigationBarItem(
+                                selected = tab == index,
+                                onClick = {
+                                    if (tab != index) {
+                                        tab = index
+                                        tabHistory = tabHistory + index
+                                    }
+                                },
+                                icon = { Icon(icon, contentDescription = names[index]) },
+                                alwaysShowLabel = false
+                            )
                         }
                     }
                 }
@@ -212,11 +240,10 @@ private fun BlueApp() {
                         loading = loading,
                         onConnect = connectYouTube,
                         onPlay = { index -> current = index; playing = false; expanded = true },
-                        onLibrary = { tab = 2 }
+                        onLibrary = { if (tab != 2) { tab = 2; tabHistory = tabHistory + 2 } }
                     )
                     1 -> SearchScreen(
                         modifier = Modifier.padding(padding),
-                        catalogue = catalogue,
                         onPlayVideo = { result ->
                             val track = Track(
                                 id = "ytmusic:${result.videoId}",
@@ -235,12 +262,6 @@ private fun BlueApp() {
                             val target = if (result.browseId.isNullOrBlank()) "https://music.youtube.com" else "https://music.youtube.com/browse/${result.browseId}"
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
                         },
-                        onPlayLocal = { track ->
-                            selectedSearchTrack = null
-                            current = catalogue.indexOf(track).coerceAtLeast(0)
-                            playing = false
-                            expanded = true
-                        }
                     )
                     else -> LibraryScreen(
                         Modifier.padding(padding),
@@ -268,7 +289,7 @@ private fun HomeScreen(
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item {
             Spacer(Modifier.height(18.dp))
-            Text("YOUR SOUND, YOUR SPACE", color = Purple, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+            Text("YOUR SOUND, YOUR SPACE", color = MaterialTheme.colorScheme.primary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
             Text("Good evening", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         }
         item {
@@ -280,7 +301,7 @@ private fun HomeScreen(
                 Spacer(Modifier.height(12.dp))
                 Text("YouTube account: $accountStatus", color = Color(0xFFD0C7E8), fontSize = 12.sp)
                 Spacer(Modifier.height(12.dp))
-                Button(onClick = onConnect, enabled = !loading, colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+                Button(onClick = onConnect, enabled = !loading, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) {
                     if (loading) CircularProgressIndicator(Modifier.size(17.dp), color = Color.White, strokeWidth = 2.dp)
                     else Icon(Icons.Default.AccountCircle, null)
                     Spacer(Modifier.width(8.dp))
@@ -295,7 +316,7 @@ private fun HomeScreen(
                     Text("Liked videos", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     Text("${catalogue.size} items shown", color = Muted, fontSize = 12.sp)
                 }
-                TextButton(onClick = onLibrary) { Text("SEE ALL", color = Purple) }
+                TextButton(onClick = onLibrary) { Text("SEE ALL", color = MaterialTheme.colorScheme.primary) }
             }
         }
         items(catalogue.take(8)) { track ->
@@ -308,10 +329,8 @@ private fun HomeScreen(
 @Composable
 private fun SearchScreen(
     modifier: Modifier,
-    catalogue: List<Track>,
     onPlayVideo: (YouTubeMusicSearchResult) -> Unit,
-    onOpenCatalogItem: (YouTubeMusicSearchResult) -> Unit,
-    onPlayLocal: (Track) -> Unit
+    onOpenCatalogItem: (YouTubeMusicSearchResult) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<YouTubeMusicSearchResult>>(emptyList()) }
@@ -320,12 +339,23 @@ private fun SearchScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf("All") }
     val scope = rememberCoroutineScope()
-    val localMatches = remember(query, catalogue) {
-        if (query.isBlank()) emptyList() else catalogue.filter {
-            it.title.contains(query, true) || it.artist.contains(query, true) || it.album.contains(query, true)
+    val filters = listOf("All", "Songs", "Artists", "Albums", "Playlists")
+    val performSearch: () -> Unit = {
+        if (query.isNotBlank() && !loading) scope.launch {
+            loading = true
+            searched = true
+            error = null
+            results = emptyList()
+            try {
+                results = withContext(Dispatchers.IO) { YouTubeMusicSearchRepository.search(query.trim()) }
+            } catch (e: Exception) {
+                error = e.message ?: "YouTube Music search failed."
+                results = emptyList()
+            } finally {
+                loading = false
+            }
         }
     }
-    val filters = listOf("All", "Songs", "Artists", "Albums", "Playlists")
     val visibleResults = remember(results, filter) {
         if (filter == "All") results else results.filter { it.kind.equals(filter.removeSuffix("s"), true) }
     }
@@ -336,49 +366,36 @@ private fun SearchScreen(
         Text("Search the YouTube Music catalog", color = Muted, fontSize = 13.sp)
         Spacer(Modifier.height(18.dp))
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(horizontal = 14.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.Search, null, tint = Purple)
+            Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(10.dp))
             BasicTextField(
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { performSearch() }),
                 textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 14.sp),
                 decorationBox = { inner ->
                     if (query.isEmpty()) Text("Songs, artists, albums or playlists", color = Muted, fontSize = 14.sp)
                     inner()
                 }
             )
-            if (query.isNotEmpty()) IconButton(onClick = { query = ""; results = emptyList(); searched = false; error = null }, modifier = Modifier.size(24.dp)) {
-                Icon(Icons.Default.Close, null, tint = Muted)
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { query = ""; results = emptyList(); searched = false; error = null }, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Default.Close, null, tint = Muted)
+                }
+            }
+            IconButton(onClick = performSearch, enabled = query.isNotBlank() && !loading) {
+                if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Default.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.primary)
             }
         }
         Spacer(Modifier.height(10.dp))
-        Button(
-            onClick = {
-                if (query.isNotBlank()) scope.launch {
-                    loading = true; searched = true; error = null
-                    try {
-                        results = withContext(Dispatchers.IO) { YouTubeMusicSearchRepository.search(query.trim()) }
-                    } catch (e: Exception) {
-                        error = e.message ?: "YouTube Music search failed."
-                        results = emptyList()
-                    } finally { loading = false }
-                }
-            },
-            enabled = !loading && query.isNotBlank(),
-            colors = ButtonDefaults.buttonColors(containerColor = Purple)
-        ) {
-            if (loading) CircularProgressIndicator(Modifier.size(17.dp), color = Color.White, strokeWidth = 2.dp)
-            else Icon(Icons.Default.Search, null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (loading) "Searching…" else "Search music")
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             filters.forEach { item ->
                 FilterChip(selected = filter == item, onClick = { filter = item }, label = { Text(item) })
             }
@@ -386,11 +403,11 @@ private fun SearchScreen(
         Spacer(Modifier.height(8.dp))
         when {
             error != null -> Text(error!!, color = Color(0xFFFFA6A6), fontSize = 12.sp)
-            searched && !loading && results.isEmpty() -> Text("No music catalog results found.", color = Muted)
+            searched && !loading && visibleResults.isEmpty() -> Text("No results for this category. Try another filter or search term.", color = Muted)
             !searched -> Text("Search songs, artists, albums and playlists.", color = Muted, fontSize = 12.sp)
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            items(visibleResults, key = { "${it.kind}:${it.id}" }) { result ->
+            items(visibleResults.distinctBy { it.videoId ?: it.browseId ?: it.id }, key = { "${it.kind}:${it.videoId ?: it.browseId ?: it.id}" }) { result ->
                 val track = Track(
                     id = result.id, title = result.title, artist = result.subtitle,
                     album = result.kind, tint = Color(0xFF55458B), duration = result.duration ?: "—",
@@ -404,12 +421,8 @@ private fun SearchScreen(
                         Text(result.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${result.kind} · ${result.subtitle}", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Icon(if (result.videoId != null) Icons.Default.PlayArrow else Icons.Default.ChevronRight, null, tint = Purple)
+                    Icon(if (result.videoId != null) Icons.Default.PlayArrow else Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.primary)
                 }
-            }
-            if (results.isEmpty() && localMatches.isNotEmpty()) {
-                item { Text("Local matches", color = Purple, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp)) }
-                items(localMatches, key = { it.id }) { track -> TrackRow(track, { onPlayLocal(track) }) }
             }
         }
     }
@@ -487,17 +500,17 @@ private fun PlayerScreen(
                 Text(song.artist, color = Muted, fontSize = 14.sp)
             }
             IconButton(onClick = like, enabled = song.videoId == null) {
-                Icon(if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like", tint = if (isLiked) Purple else Muted)
+                Icon(if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like", tint = if (isLiked) MaterialTheme.colorScheme.primary else Muted)
             }
         }
         if (song.videoId == null) {
-            Slider(progress, { progress = it }, colors = SliderDefaults.colors(thumbColor = Purple, activeTrackColor = Purple, inactiveTrackColor = Color(0xFF49445D)))
+            Slider(progress, { progress = it }, colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary, activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color(0xFF49445D)))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("—:—", color = Muted, fontSize = 11.sp); Text(song.duration, color = Muted, fontSize = 11.sp)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = previous) { Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(34.dp)) }
-                FilledIconButton(onClick = toggle, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Purple)) {
+                FilledIconButton(onClick = toggle, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.primary)) {
                     Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Color.White, modifier = Modifier.size(36.dp))
                 }
                 IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(34.dp)) }
@@ -542,7 +555,7 @@ private fun TrackRow(track: Track, onClick: () -> Unit, liked: Boolean = false, 
             Text(track.artist, color = Muted, fontSize = 12.sp, maxLines = 1)
         }
         if (onLike != null) IconButton(onClick = onLike) {
-            Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like", tint = if (liked) Purple else Muted)
+            Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like", tint = if (liked) MaterialTheme.colorScheme.primary else Muted)
         } else IconButton(onClick = onClick) { Icon(Icons.Default.MoreHoriz, "More", tint = Muted) }
     }
 }
@@ -557,7 +570,7 @@ private fun Art(track: Track, modifier: Modifier = Modifier, large: Boolean = fa
 
 @Composable
 private fun MiniPlayer(track: Track, playing: Boolean, open: () -> Unit, toggle: () -> Unit, next: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp).clip(RoundedCornerShape(18.dp)).background(Panel).padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(onClick = open), verticalAlignment = Alignment.CenterVertically) {
             Art(track, Modifier.size(42.dp))
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
