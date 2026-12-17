@@ -1,20 +1,19 @@
 # Blue
 
-An independent Android music-player project built with Kotlin and Jetpack Compose.
+Independent Android music player built with Kotlin and Jetpack Compose.
 
-## Current status
-The first commit provides a native Android project and a dark violet UI prototype:
-- Home, Search, and Library navigation
-- Liked-songs preview using demo data
-- Mini-player UI with local play/pause and next-track state
+## Implemented UI
+- Home, Search and Library navigation.
+- Search over the sample catalogue by title, artist and album.
+- Liked-songs collection (currently in-memory preview state).
+- Full-screen now-playing design with seek control and previous/play/next controls.
+- Compact mini-player.
 
-Google/YouTube Music sign-in, account library synchronization, and real streaming are not implemented yet. The preview clearly labels the account sync as unavailable.
+## Not implemented yet
+Google/YouTube Music sign-in, real account liked-song sync, actual audio playback, persistent library storage, background playback and downloads. All displayed tracks are sample data and player controls are UI-only. The next phase is supported account/library capabilities and local-media playback, without extracting YouTube Music audio or bypassing access restrictions.
 
-## YouTube Music
-The next phase will investigate supported account authorization and library access. Blue will use official playback/offline options where available; it will not extract YouTube Music audio files or bypass access restrictions.
-
-## Minim source
-Blue is a separate project, not a fork. Minim (TomasThrawat/Minim) is GPL-3.0. Any Minim source reused later must retain notices and comply with GPL-3.0. Reused components will be documented as they are integrated.
+## Minim reference
+Blue is an independent project, not a fork. Minim contains feature areas including account/cloud sync, library database, search/discovery, playlists/import, lyrics/captions, artwork, playback service, queue controls, sleep timer and offline management. Minim is GPL-3.0; any source code reused from it must comply with that license. This UI increment was written independently and no Minim source files were copied.
 
 ## Build
-Open in Android Studio with JDK 17 and Android SDK 35. GitHub Actions builds a debug APK on pushes and pull requests.
+Open in Android Studio with JDK 17 and Android SDK 35. GitHub Actions runs the Android debug build on pushes and pull requests.
