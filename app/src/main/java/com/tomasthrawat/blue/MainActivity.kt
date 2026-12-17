@@ -47,10 +47,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val Bg = Color(0xFF090914)
-private val Panel = Color(0xFF19172B)
-private val Purple = Color(0xFFA58BFF)
-private val Muted = Color(0xFFAAA7BF)
+private val Bg = Color(0xFF030B1D)
+private val Panel = Color(0xFF081A3B)
+private val Purple = Color(0xFF168BFF)
+private val Muted = Color(0xFF9BB2D8)
+private val BlueGlow = Color(0xFF00B7FF)
 private const val YOUTUBE_READONLY = "https://www.googleapis.com/auth/youtube.readonly"
 
 private data class Track(
@@ -174,7 +175,7 @@ private fun BlueApp() {
     val song = selectedSearchTrack ?: (catalogue.getOrNull(safeCurrent) ?: demoTracks.first())
     val likedTracks = remoteLikes ?: demoTracks.filter { it.id in likedIds }
 
-    val appColors = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) dynamicDarkColorScheme(context) else darkColorScheme(primary = Purple, background = Bg, surface = Panel)
+    val appColors = darkColorScheme(primary = Purple, onPrimary = Color(0xFF001A35), secondary = BlueGlow, background = Bg, onBackground = Color.White, surface = Panel, onSurface = Color.White, surfaceVariant = Color(0xFF0B2048), onSurfaceVariant = Muted)
     MaterialTheme(colorScheme = appColors) {
         BackHandler {
             when {
@@ -213,21 +214,16 @@ private fun BlueApp() {
                             playing = false
                         })
                     }
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).clip(RoundedCornerShape(28.dp)).background(Color(0xFF061735)).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
                         val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic)
                         val names = listOf("Home", "Search", "Library")
                         icons.forEachIndexed { index, icon ->
-                            NavigationBarItem(
-                                selected = tab == index,
-                                onClick = {
-                                    if (tab != index) {
-                                        tab = index
-                                        tabHistory = tabHistory + index
-                                    }
-                                },
-                                icon = { Icon(icon, contentDescription = names[index]) },
-                                alwaysShowLabel = false
-                            )
+                            Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).clickable {
+                                if (tab != index) { tab = index; tabHistory = tabHistory + index }
+                            }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(icon, contentDescription = names[index], tint = if (tab == index) BlueGlow else Muted, modifier = Modifier.size(25.dp))
+                                if (tab == index) Spacer(Modifier.padding(top = 5.dp).width(24.dp).height(3.dp).clip(RoundedCornerShape(3.dp)).background(BlueGlow))
+                            }
                         }
                     }
                 }
@@ -286,42 +282,52 @@ private fun HomeScreen(
     onPlay: (Int) -> Unit,
     onLibrary: () -> Unit
 ) {
-    LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    LazyColumn(modifier.fillMaxSize().background(Bg).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item {
-            Spacer(Modifier.height(18.dp))
-            Text("YOUR SOUND, YOUR SPACE", color = MaterialTheme.colorScheme.primary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-            Text("Good evening", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(listOf(Color(0xFF00C7FF), Color(0xFF0755E8)))), contentAlignment = Alignment.Center) {
+                    Text("B", color = Color(0xFF00112E), fontSize = 31.sp, fontWeight = FontWeight.Black)
+                }
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("MINIMAL BLUE", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
+                    Text("Your music. Your way.", color = Muted, fontSize = 11.sp)
+                }
+                Icon(Icons.Default.Cast, contentDescription = "Cast", tint = Color.White, modifier = Modifier.padding(8.dp).size(22.dp))
+                Icon(Icons.Default.AccountCircle, contentDescription = "Account", tint = BlueGlow, modifier = Modifier.padding(8.dp).size(25.dp))
+            }
         }
         item {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
-                .background(Brush.linearGradient(listOf(Color(0xFF553D91), Color(0xFF211D42), Panel))).padding(20.dp)) {
-                Text("YOUR MUSIC", color = Color(0xFFD9CEFF), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                Spacer(Modifier.height(9.dp))
-                Text("Everything you love.\nAll in one place.", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold, lineHeight = 30.sp)
-                Spacer(Modifier.height(12.dp))
-                Text("YouTube account: $accountStatus", color = Color(0xFFD0C7E8), fontSize = 12.sp)
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = onConnect, enabled = !loading, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) {
-                    if (loading) CircularProgressIndicator(Modifier.size(17.dp), color = Color.White, strokeWidth = 2.dp)
-                    else Icon(Icons.Default.AccountCircle, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (loading) "Syncing…" else "Connect YouTube account")
+            Box(Modifier.fillMaxWidth().height(188.dp).clip(RoundedCornerShape(28.dp)).background(Brush.linearGradient(listOf(Color(0xFF007BFF), Color(0xFF063A9A), Color(0xFF06122F)))).padding(22.dp)) {
+                Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(0.62f)) {
+                    Text("Minimal Blue", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                    Text("Your Music • Your Way", color = Color(0xFFB9D5FF), fontSize = 14.sp)
+                    Spacer(Modifier.height(14.dp))
+                    Text("${catalogue.size} tracks in your collection", color = Color.White.copy(alpha = .8f), fontSize = 11.sp)
+                    Spacer(Modifier.height(8.dp))
+                    FilledTonalButton(onClick = onConnect, enabled = !loading, colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFF13B8FF), contentColor = Color(0xFF00152F))) {
+                        if (loading) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp) else Icon(Icons.Default.Link, null)
+                        Spacer(Modifier.width(6.dp)); Text(if (loading) "Connecting…" else "Connect YouTube Music", fontSize = 11.sp)
+                    }
                 }
-                Text("This reads your YouTube liked videos. It may include non-music videos.", color = Color(0xFFD0C7E8), fontSize = 10.sp)
+                Icon(Icons.Default.Headphones, null, tint = Color(0xFF49C9FF), modifier = Modifier.align(Alignment.CenterEnd).size(104.dp))
             }
+        }
+        item {
+            Text("YouTube account · $accountStatus", color = Muted, fontSize = 11.sp)
+            Text("Liked videos may include non-music videos.", color = Muted.copy(alpha = .7f), fontSize = 10.sp)
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Liked videos", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("${catalogue.size} items shown", color = Muted, fontSize = 12.sp)
+                    Text("Recently played", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Text("Pick up where you left off", color = Muted, fontSize = 11.sp)
                 }
-                TextButton(onClick = onLibrary) { Text("SEE ALL", color = MaterialTheme.colorScheme.primary) }
+                TextButton(onClick = onLibrary) { Text("See all  ›", color = BlueGlow) }
             }
         }
-        items(catalogue.take(8)) { track ->
-            TrackRow(track, { onPlay(catalogue.indexOf(track)) })
-        }
+        items(catalogue.take(12)) { track -> TrackRow(track, { onPlay(catalogue.indexOf(track)) }) }
         item { Spacer(Modifier.height(12.dp)) }
     }
 }
@@ -362,11 +368,11 @@ private fun SearchScreen(
 
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
-        Text("Discover", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Text("Search the YouTube Music catalog", color = Muted, fontSize = 13.sp)
+        Text("Search", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.Bold)
+        Text("Find songs, artists, albums and playlists", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(18.dp))
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 14.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF0A2048)).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.primary)
@@ -438,11 +444,11 @@ private fun LibraryScreen(
 ) {
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
-        Text("Your library", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text("Your library", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.Bold)
         Text("Your liked collection", color = Muted, fontSize = 13.sp)
         Spacer(Modifier.height(20.dp))
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF644BB2), Color(0xFF282044))))
+            .background(Brush.linearGradient(listOf(Color(0xFF087DFF), Color(0xFF062B70), Color(0xFF061735))))
             .clickable { onPlayAll() }.padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Favorite, null, tint = Color.White, modifier = Modifier.size(30.dp))
             Spacer(Modifier.width(14.dp))
@@ -478,7 +484,7 @@ private fun PlayerScreen(
     openYouTubeMusic: () -> Unit
 ) {
     var progress by remember(song.id) { mutableFloatStateOf(0f) }
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF292044), Bg, Bg))).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF082B68), Bg, Bg))).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) { Icon(Icons.Default.KeyboardArrowDown, "Close", tint = Color.White) }
@@ -563,14 +569,14 @@ private fun TrackRow(track: Track, onClick: () -> Unit, liked: Boolean = false, 
 @Composable
 private fun Art(track: Track, modifier: Modifier = Modifier, large: Boolean = false) {
     Box(modifier.clip(RoundedCornerShape(if (large) 30.dp else 13.dp))
-        .background(Brush.linearGradient(listOf(track.tint, Color(0xFF211D42), Panel))), contentAlignment = Alignment.Center) {
+        .background(Brush.linearGradient(listOf(Color(0xFF087DFF), Color(0xFF06316F), Panel))), contentAlignment = Alignment.Center) {
         Text("♪", color = Color.White, fontSize = if (large) 112.sp else 27.sp)
     }
 }
 
 @Composable
 private fun MiniPlayer(track: Track, playing: Boolean, open: () -> Unit, toggle: () -> Unit, next: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFF0A2048)).padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(onClick = open), verticalAlignment = Alignment.CenterVertically) {
             Art(track, Modifier.size(42.dp))
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
