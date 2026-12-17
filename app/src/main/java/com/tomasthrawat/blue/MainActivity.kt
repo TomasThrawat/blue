@@ -2,6 +2,10 @@ package com.tomasthrawat.blue
 
 import android.app.Activity
 import android.content.Intent
+import android.app.DownloadManager
+import android.os.Environment
+import android.provider.OpenableColumns
+import android.webkit.URLUtil
 import android.os.Build
 import android.net.Uri
 import android.os.Bundle
@@ -28,6 +32,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,7 +67,8 @@ private data class Track(
     val album: String,
     val tint: Color,
     val duration: String,
-    val videoId: String? = null
+    val videoId: String? = null,
+    val localUri: Uri? = null
 )
 
 private val demoTracks = listOf(
@@ -94,6 +101,21 @@ private fun BlueApp() {
     var accountStatus by remember { mutableStateOf("Not connected") }
     var loading by remember { mutableStateOf(false) }
     var selectedSearchTrack by remember { mutableStateOf<Track?>(null) }
+    var localTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var showBatchDownload by remember { mutableStateOf(false) }
+    var downloadUrls by remember { mutableStateOf("") }
+    val audioPlayer = remember(context) { ExoPlayer.Builder(context).build() }
+    DisposableEffect(audioPlayer) { onDispose { audioPlayer.release() } }
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val imported = uris.mapNotNull { uri ->
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "Audio file"
+                Track("local:$uri", name.substringBeforeLast('.'), "Local audio", "On this device", Color(0xFF315C8B), "—", localUri = uri)
+            } catch (_: Exception) { null }
+        }
+        localTracks = (localTracks + imported).distinctBy { it.id }
+    }
 
     val loadLikes: (String) -> Unit = { accessToken ->
         youtubeAccessToken = accessToken
@@ -170,7 +192,7 @@ private fun BlueApp() {
             }
     }
 
-    val catalogue = remoteLikes ?: demoTracks
+    val catalogue = (remoteLikes ?: demoTracks) + localTracks
     val safeCurrent = current.coerceIn(0, catalogue.lastIndex.coerceAtLeast(0))
     val song = selectedSearchTrack ?: (catalogue.getOrNull(safeCurrent) ?: demoTracks.first())
     val likedTracks = remoteLikes ?: demoTracks.filter { it.id in likedIds }
@@ -193,7 +215,7 @@ private fun BlueApp() {
                 playing = playing,
                 isLiked = song.videoId != null || song.id in likedIds,
                 close = { expanded = false; selectedSearchTrack = null },
-                toggle = { playing = !playing },
+                toggle = { if (song.localUri != null) { if (audioPlayer.isPlaying) audioPlayer.pause() else audioPlayer.play(); playing = audioPlayer.isPlaying } else playing = !playing },
                 like = { if (song.videoId == null) likedIds = if (song.id in likedIds) likedIds - song.id else likedIds + song.id },
                 previous = { selectedSearchTrack = null; current = (safeCurrent - 1 + catalogue.size) % catalogue.size },
                 next = { selectedSearchTrack = null; current = (safeCurrent + 1) % catalogue.size },
@@ -235,8 +257,14 @@ private fun BlueApp() {
                         accountStatus = accountStatus,
                         loading = loading,
                         onConnect = connectYouTube,
-                        onPlay = { index -> current = index; playing = false; expanded = true },
-                        onLibrary = { if (tab != 2) { tab = 2; tabHistory = tabHistory + 2 } }
+                        onPlay = { index ->
+                            current = index; selectedSearchTrack = null; expanded = true
+                            val track = catalogue.getOrNull(index)
+                            if (track?.localUri != null) { audioPlayer.setMediaItem(MediaItem.fromUri(track.localUri)); audioPlayer.prepare(); audioPlayer.play(); playing = true } else playing = false
+                        },
+                        onLibrary = { if (tab != 2) { tab = 2; tabHistory = tabHistory + 2 } },
+                        onImportAudio = { audioPicker.launch(arrayOf("audio/*")) },
+                        onBatchDownload = { showBatchDownload = true }
                     )
                     1 -> SearchScreen(
                         modifier = Modifier.padding(padding),
@@ -262,12 +290,39 @@ private fun BlueApp() {
                     else -> LibraryScreen(
                         Modifier.padding(padding),
                         likedTracks,
-                        onPlay = { track -> current = catalogue.indexOf(track).coerceAtLeast(0); playing = false; expanded = true },
+                        onPlay = { track ->
+                            current = catalogue.indexOf(track).coerceAtLeast(0); selectedSearchTrack = track; expanded = true
+                            if (track.localUri != null) { audioPlayer.setMediaItem(MediaItem.fromUri(track.localUri)); audioPlayer.prepare(); audioPlayer.play(); playing = true } else playing = false
+                        },
                         onLike = { id -> likedIds = if (id in likedIds) likedIds - id else likedIds + id },
                         onPlayAll = { if (catalogue.isNotEmpty()) { current = 0; playing = false; expanded = true } }
                     )
                 }
             }
+        }
+        if (showBatchDownload) {
+            AlertDialog(
+                onDismissRequest = { showBatchDownload = false },
+                title = { Text("Batch download authorized audio") },
+                text = {
+                    Column {
+                        Text("Direct HTTPS links to audio you own or are licensed to download, one per line.", color = Muted)
+                        OutlinedTextField(value = downloadUrls, onValueChange = { downloadUrls = it }, modifier = Modifier.fillMaxWidth(), minLines = 4, placeholder = { Text("https://example.com/track.mp3") })
+                    }
+                },
+                confirmButton = { TextButton(onClick = {
+                    val manager = context.getSystemService(DownloadManager::class.java)
+                    downloadUrls.lines().map { it.trim() }.filter { it.startsWith("https://") }.distinct().forEach { url ->
+                        try {
+                            val fileName = URLUtil.guessFileName(url, null, null)
+                            val request = DownloadManager.Request(Uri.parse(url)).setTitle(fileName).setDescription("Minimal Blue · authorized audio download").setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED).setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, "Minimal Blue/$fileName")
+                            manager.enqueue(request)
+                        } catch (_: Exception) { }
+                    }
+                    downloadUrls = ""; showBatchDownload = false
+                }) { Text("Download all") } },
+                dismissButton = { TextButton(onClick = { showBatchDownload = false }) { Text("Cancel") } }
+            )
         }
     }
 }
@@ -280,7 +335,9 @@ private fun HomeScreen(
     loading: Boolean,
     onConnect: () -> Unit,
     onPlay: (Int) -> Unit,
-    onLibrary: () -> Unit
+    onLibrary: () -> Unit,
+    onImportAudio: () -> Unit,
+    onBatchDownload: () -> Unit
 ) {
     LazyColumn(modifier.fillMaxSize().background(Bg).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item {
@@ -309,6 +366,12 @@ private fun HomeScreen(
                     FilledTonalButton(onClick = onConnect, enabled = !loading, colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFF13B8FF), contentColor = Color(0xFF00152F))) {
                         if (loading) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp) else Icon(Icons.Default.Link, null)
                         Spacer(Modifier.width(6.dp)); Text(if (loading) "Connecting…" else "Connect YouTube Music", fontSize = 11.sp)
+                    }
+                }
+                Column(Modifier.align(Alignment.BottomStart).padding(bottom = 2.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        OutlinedButton(onClick = onImportAudio, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Icon(Icons.Default.FolderOpen, null); Text("Import audio", fontSize = 10.sp) }
+                        OutlinedButton(onClick = onBatchDownload, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Icon(Icons.Default.Download, null); Text("Batch download", fontSize = 10.sp) }
                     }
                 }
                 Icon(Icons.Default.Headphones, null, tint = Color(0xFF49C9FF), modifier = Modifier.align(Alignment.CenterEnd).size(104.dp))
@@ -521,7 +584,7 @@ private fun PlayerScreen(
                 }
                 IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(34.dp)) }
             }
-            Text("Sample track · local audio playback is not connected.", color = Muted, fontSize = 10.sp)
+            Text("if (song.localUri != null) "Playing local audio with Media3" else "Demo item · import audio to play"", color = Muted, fontSize = 10.sp)
         } else {
             Text("Playback is provided by the official embedded YouTube player.", color = Muted, fontSize = 10.sp)
         }
