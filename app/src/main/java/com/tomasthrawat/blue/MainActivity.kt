@@ -3,10 +3,7 @@ package com.tomasthrawat.blue
 import android.app.Activity
 import android.content.Intent
 import android.content.ComponentName
-import android.app.DownloadManager
-import android.os.Environment
 import android.provider.OpenableColumns
-import android.webkit.URLUtil
 import android.os.Build
 import android.net.Uri
 import android.os.Bundle
@@ -108,6 +105,8 @@ private fun BlueApp() {
     var selectedSearchTrack by remember { mutableStateOf<Track?>(null) }
     var localTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var showBatchDownload by remember { mutableStateOf(false) }
+    var showOfflineDownloads by remember { mutableStateOf(false) }
+    var offlineEntries by remember { mutableStateOf<List<OfflineDownloadsRepository.Entry>>(emptyList()) }
     var downloadUrls by remember { mutableStateOf("") }
     var mediaController by remember { mutableStateOf<MediaController?>(null) }
     DisposableEffect(context) {
@@ -262,6 +261,7 @@ private fun BlueApp() {
         BackHandler {
             when {
                 expanded -> { expanded = false; selectedSearchTrack = null }
+                showOfflineDownloads -> showOfflineDownloads = false
                 tabHistory.size > 1 -> {
                     tabHistory = tabHistory.dropLast(1)
                     tab = tabHistory.last()
@@ -269,7 +269,26 @@ private fun BlueApp() {
                 else -> Unit // Keep the root screen open; a back gesture must not exit the app.
             }
         }
-        if (expanded) {
+        if (showOfflineDownloads) {
+            OfflineDownloadsScreen(
+                entries = offlineEntries,
+                onBack = { showOfflineDownloads = false },
+                onRefresh = { offlineEntries = withContext(Dispatchers.IO) { OfflineDownloadsRepository.list(context) } },
+                onCancel = { id -> scope.launch(Dispatchers.IO) { OfflineDownloadsRepository.cancel(context, id); val refreshed = OfflineDownloadsRepository.list(context); withContext(Dispatchers.Main) { offlineEntries = refreshed } } },
+                onOpen = { entry ->
+                    val uri = entry.localUri
+                    if (uri != null) {
+                        val track = Track("offline:${entry.id}", entry.title.substringBeforeLast('.'), "Offline download", "On this device", Color(0xFF315C8B), "—", localUri = uri)
+                        localTracks = (localTracks.filterNot { it.id == track.id } + track)
+                        selectedSearchTrack = track
+                        current = (remoteLikes ?: demoTracks).size + localTracks.indexOf(track)
+                        showOfflineDownloads = false
+                        expanded = true
+                        playLocalTrack(track)
+                    }
+                }
+            )
+        } else if (expanded) {
             PlayerScreen(
                 song = song,
                 playing = playing,
@@ -322,7 +341,8 @@ private fun BlueApp() {
                         },
                         onLibrary = { if (tab != 2) { tab = 2; tabHistory = tabHistory + 2 } },
                         onImportAudio = { audioPicker.launch(arrayOf("audio/*")) },
-                        onBatchDownload = { showBatchDownload = true }
+                        onBatchDownload = { showBatchDownload = true },
+                        onOpenOffline = { scope.launch { offlineEntries = withContext(Dispatchers.IO) { OfflineDownloadsRepository.list(context) }; showOfflineDownloads = true } }
                     )
                     1 -> SearchScreen(
                         modifier = Modifier.padding(padding),
@@ -372,14 +392,7 @@ private fun BlueApp() {
                     }
                 },
                 confirmButton = { TextButton(onClick = {
-                    val manager = context.getSystemService(DownloadManager::class.java)
-                    downloadUrls.lines().map { it.trim() }.filter { it.startsWith("https://") }.distinct().forEach { url ->
-                        try {
-                            val fileName = URLUtil.guessFileName(url, null, null)
-                            val request = DownloadManager.Request(Uri.parse(url)).setTitle(fileName).setDescription("Minimal Blue · authorized audio download").setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED).setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, "Minimal Blue/$fileName")
-                            manager.enqueue(request)
-                        } catch (_: Exception) { }
-                    }
+                    OfflineDownloadsRepository.enqueue(context, downloadUrls.lines())
                     downloadUrls = ""; showBatchDownload = false
                 }) { Text("Download all") } },
                 dismissButton = { TextButton(onClick = { showBatchDownload = false }) { Text("Cancel") } }
@@ -398,7 +411,8 @@ private fun HomeScreen(
     onPlay: (Int) -> Unit,
     onLibrary: () -> Unit,
     onImportAudio: () -> Unit,
-    onBatchDownload: () -> Unit
+    onBatchDownload: () -> Unit,
+    onOpenOffline: () -> Unit
 ) {
     LazyColumn(modifier.fillMaxSize().background(Bg).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item {
@@ -433,6 +447,7 @@ private fun HomeScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         OutlinedButton(onClick = onImportAudio, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Icon(Icons.Default.FolderOpen, null); Text("Import audio", fontSize = 10.sp) }
                         OutlinedButton(onClick = onBatchDownload, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Icon(Icons.Default.Download, null); Text("Batch download", fontSize = 10.sp) }
+                        OutlinedButton(onClick = onOpenOffline, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Icon(Icons.Default.OfflinePin, null); Text("Offline", fontSize = 10.sp) }
                     }
                 }
                 Icon(Icons.Default.Headphones, null, tint = Color(0xFF49C9FF), modifier = Modifier.align(Alignment.CenterEnd).size(104.dp))
@@ -552,6 +567,51 @@ private fun SearchScreen(
                         Text("${result.kind} · ${result.subtitle}", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Icon(if (result.videoId != null) Icons.Default.PlayArrow else Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OfflineDownloadsScreen(
+    entries: List<OfflineDownloadsRepository.Entry>,
+    onBack: () -> Unit,
+    onRefresh: suspend () -> Unit,
+    onCancel: (Long) -> Unit,
+    onOpen: (OfflineDownloadsRepository.Entry) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxSize().background(Bg).padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(18.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
+            Column(Modifier.weight(1f)) {
+                Text("Offline library", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                Text("Authorized audio saved on this device", color = Muted, fontSize = 11.sp)
+            }
+            IconButton(onClick = { scope.launch { onRefresh() } }) { Icon(Icons.Default.Refresh, "Refresh", tint = BlueGlow) }
+        }
+        if (entries.isEmpty()) {
+            Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.OfflinePin, null, tint = BlueGlow, modifier = Modifier.size(48.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("No offline downloads yet", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("Use Batch download for direct HTTPS audio files you are allowed to save.", color = Muted, fontSize = 12.sp)
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(entries, key = { it.id }) { entry ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (entry.status == "Downloaded") Icons.Default.AudioFile else Icons.Default.Downloading, null, tint = BlueGlow, modifier = Modifier.size(28.dp))
+                        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                            Text(entry.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (entry.totalBytes > 0) "${entry.status} · ${entry.progress}%" else entry.status, color = Muted, fontSize = 11.sp)
+                            if (entry.status == "Downloading" || entry.status == "Paused") LinearProgressIndicator(progress = { entry.progress / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 5.dp))
+                        }
+                        if (entry.localUri != null) IconButton(onClick = { onOpen(entry) }) { Icon(Icons.Default.PlayArrow, "Play offline", tint = BlueGlow) }
+                        else IconButton(onClick = { onCancel(entry.id) }) { Icon(Icons.Default.Close, "Remove download", tint = Muted) }
+                    }
                 }
             }
         }
