@@ -23,21 +23,25 @@ data class YouTubeMusicSearchResult(
 object YouTubeMusicSearchRepository {
     private const val CLIENT_VERSION = "1.20260707.12.00"
     private const val SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
+    private const val MAX_ATTEMPTS = 3
     private val client = OkHttpClient.Builder()
         .callTimeout(25, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    private class NonRetryableSearchException(message: String) : IOException(message)
+
     @Throws(IOException::class)
     fun search(query: String): List<YouTubeMusicSearchResult> {
-        if (query.isBlank()) return emptyList()
+        val normalizedQuery = query.trim().take(200)
+        if (normalizedQuery.isBlank()) return emptyList()
         val context = JSONObject().put("client", JSONObject()
             .put("clientName", "WEB_REMIX")
             .put("clientVersion", CLIENT_VERSION)
             .put("hl", "en")
             .put("gl", "US"))
-        val body = JSONObject().put("context", context).put("query", query.trim())
+        val body = JSONObject().put("context", context).put("query", normalizedQuery)
             .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
         val request = Request.Builder().url(SEARCH_URL)
             .header("Content-Type", "application/json")
@@ -46,14 +50,53 @@ object YouTubeMusicSearchRepository {
             .header("Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
             .post(body).build()
-        client.newCall(request).execute().use { response ->
-            val payload = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw IOException("YouTube Music catalog returned HTTP ${response.code}")
-            val root = JSONObject(payload)
-            val found = ArrayList<YouTubeMusicSearchResult>()
-            collectItems(root, found)
-            return found.distinctBy { it.id }.take(50)
+
+        var lastError: IOException? = null
+        for (attempt in 1..MAX_ATTEMPTS) {
+            try {
+                client.newCall(request).execute().use { response ->
+                    val payload = response.body?.string().orEmpty()
+                    if (response.isSuccessful) {
+                        if (payload.isBlank()) throw IOException("YouTube Music search returned an empty response.")
+                        return try {
+                            parseSearchResponse(payload)
+                        } catch (error: org.json.JSONException) {
+                            throw IOException("YouTube Music search response format was not recognized.", error)
+                        }
+                    }
+                    val failure = IOException("YouTube Music search returned HTTP ${response.code}.")
+                    val retryable = response.code == 429 || response.code in 500..599
+                    if (!retryable || attempt == MAX_ATTEMPTS) throw NonRetryableSearchException(failure.message ?: "Search failed.")
+                    lastError = failure
+                    val retryAfterMs = response.header("Retry-After")?.toLongOrNull()
+                        ?.coerceIn(1, 4)?.times(1_000L)
+                        ?: (attempt * 600L)
+                    Thread.sleep(retryAfterMs)
+                }
+            } catch (error: NonRetryableSearchException) {
+                throw error
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IOException("YouTube Music search was interrupted.", error)
+            } catch (error: IOException) {
+                if (attempt == MAX_ATTEMPTS) throw error
+                lastError = error
+                try {
+                    Thread.sleep(attempt * 500L)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("YouTube Music search was interrupted.", interrupted)
+                }
+            }
         }
+        throw lastError ?: IOException("YouTube Music search failed.")
+    }
+
+    internal fun parseSearchResponse(payload: String): List<YouTubeMusicSearchResult> {
+        val root = JSONObject(payload)
+        val found = ArrayList<YouTubeMusicSearchResult>()
+        collectItems(root, found)
+        return found.distinctBy { it.id }.take(50)
     }
 
     private fun collectItems(value: Any?, output: MutableList<YouTubeMusicSearchResult>) {

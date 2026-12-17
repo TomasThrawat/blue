@@ -26,3 +26,22 @@ Blue is independent and is not a fork. The Minim repository contains account/clo
 
 ## Build
 Open in Android Studio with JDK 17 and Android SDK 35. GitHub Actions builds the debug APK.
+
+
+## Local audio playback and authorized downloads
+
+- Import one or more audio files from device storage using Android's document picker.
+- Local files are played in-app using AndroidX Media3 ExoPlayer.
+- Batch download accepts direct HTTPS audio-file URLs only for files you own or are licensed to download. Android Download Manager handles downloads and system notifications.
+- YouTube liked-video metadata and YouTube Music catalog search are not downloadable audio sources. YouTube playback remains in the official embedded player; this app does not extract or save YouTube streams.
+
+Note: local playback currently lives in the app process; a persistent MediaSession foreground service and lock-screen controls are not included in this change.
+
+
+## Background playback and search reliability
+
+- Local audio imported with Android's document picker is played by a `MediaSessionService` backed by Media3 ExoPlayer. Android's media-session notification exposes play/pause and track metadata, and the session provides lock-screen/system media controls while playback is active.
+- Audio focus is handled by ExoPlayer. The playback service is separate from the activity, so local playback can continue when the UI is closed.
+- YouTube Music liked items remain video/catalog entries. They open through the official embedded YouTube player; this app does not extract protected streams, turn them into local audio files, or download them.
+- Search requests now retry transient network failures and HTTP 429/5xx responses with bounded delays. Parser unit tests cover song entries, browse entries, and empty responses. The YouTube Music search endpoint is an undocumented web interface, so upstream changes or access restrictions can still interrupt live search.
+- Background playback and lock-screen controls apply to imported local audio and other authorized direct audio sources, not the embedded YouTube player.
