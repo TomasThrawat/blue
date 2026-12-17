@@ -353,7 +353,10 @@ private fun BlueApp() {
                             if (track.localUri != null) playLocalTrack(track) else playing = false
                         },
                         onLike = { id -> likedIds = if (id in likedIds) likedIds - id else likedIds + id },
-                        onPlayAll = { if (catalogue.isNotEmpty()) { current = 0; playing = false; expanded = true } }
+                        onPlayAll = { if (catalogue.isNotEmpty()) { current = 0; playing = false; expanded = true } },
+                        onOpenLikedSongs = {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/playlist?list=LM")))
+                        }
                     )
                 }
             }
@@ -561,7 +564,8 @@ private fun LibraryScreen(
     likedTracks: List<Track>,
     onPlay: (Track) -> Unit,
     onLike: (String) -> Unit,
-    onPlayAll: () -> Unit
+    onPlayAll: () -> Unit,
+    onOpenLikedSongs: () -> Unit
 ) {
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
@@ -578,6 +582,16 @@ private fun LibraryScreen(
                 Text("${likedTracks.size} items", color = Color(0xFFD8D0F2), fontSize = 12.sp)
             }
             Icon(Icons.Default.PlayArrow, null, tint = Color.White)
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = onOpenLikedSongs,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(vertical = 12.dp)
+        ) {
+            Icon(Icons.Default.OpenInNew, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Open liked songs in YouTube Music")
         }
         Spacer(Modifier.height(16.dp))
         if (likedTracks.isEmpty()) Text("No liked items loaded.", color = Muted)
@@ -645,6 +659,12 @@ private fun PlayerScreen(
             Text(if (song.localUri != null) "Playing local audio with Media3" else "Demo item · import audio to play", color = Muted, fontSize = 10.sp)
         } else {
             Text("Playback is provided by the official embedded YouTube player.", color = Muted, fontSize = 10.sp)
+            Spacer(Modifier.height(12.dp))
+            FilledTonalButton(onClick = openYouTubeMusic) {
+                Icon(Icons.Default.OpenInNew, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Open in YouTube Music")
+            }
         }
         Spacer(Modifier.weight(1f))
         Spacer(Modifier.height(18.dp))
