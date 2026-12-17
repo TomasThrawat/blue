@@ -386,12 +386,21 @@ private fun HomeScreen(
     }
 }
 
+private fun openInYouTubeMusic(context: android.content.Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(context, "No app can open YouTube Music links", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
 @Composable
 private fun SearchScreen(
     modifier: Modifier,
     onPlayVideo: (YouTubeMusicSearchResult) -> Unit,
     onOpenCatalogItem: (YouTubeMusicSearchResult) -> Unit
 ) {
+    val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<YouTubeMusicSearchResult>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -460,6 +469,17 @@ private fun SearchScreen(
                 FilterChip(selected = filter == item, onClick = { filter = item }, label = { Text(item) })
             }
         }
+        if (searched && results.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            FilledTonalButton(
+                onClick = { openInYouTubeMusic(context, "https://music.youtube.com/search?q=" + Uri.encode(query.trim())) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Download, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Open results in YouTube Music to download", fontSize = 11.sp)
+            }
+        }
         Spacer(Modifier.height(8.dp))
         when {
             error != null -> Text(error!!, color = Color(0xFFFFA6A6), fontSize = 12.sp)
@@ -481,6 +501,11 @@ private fun SearchScreen(
                         Text(result.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${result.kind} · ${result.subtitle}", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    if (result.videoId != null) IconButton(onClick = {
+                        openInYouTubeMusic(context, "https://music.youtube.com/watch?v=" + result.videoId)
+                    }) {
+                        Icon(Icons.Default.Download, "Download in YouTube Music", tint = Muted)
+                    }
                     Icon(if (result.videoId != null) Icons.Default.PlayArrow else Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.primary)
                 }
             }
@@ -498,6 +523,7 @@ private fun LibraryScreen(
     onOpenOfficial: () -> Unit,
     onDisconnect: () -> Unit
 ) {
+    val context = LocalContext.current
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
         Text("Your library", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.Bold)
@@ -530,7 +556,8 @@ private fun LibraryScreen(
                 track,
                 { onPlay(track) },
                 liked = true,
-                onLike = if (track.videoId == null) ({ onLike(track.id) }) else null
+                onLike = if (track.videoId == null) ({ onLike(track.id) }) else null,
+                onDownload = track.videoId?.let { id -> { openInYouTubeMusic(context, "https://music.youtube.com/watch?v=" + id) } }
             )
         } }
     }
@@ -618,12 +645,15 @@ private fun YouTubeEmbeddedPlayer(videoId: String, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun TrackRow(track: Track, onClick: () -> Unit, liked: Boolean = false, onLike: (() -> Unit)? = null) {
+private fun TrackRow(track: Track, onClick: () -> Unit, liked: Boolean = false, onLike: (() -> Unit)? = null, onDownload: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         Art(track, Modifier.size(54.dp))
         Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
             Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(track.artist, color = Muted, fontSize = 12.sp, maxLines = 1)
+        }
+        if (onDownload != null) IconButton(onClick = onDownload) {
+            Icon(Icons.Default.Download, "Download in YouTube Music", tint = Muted)
         }
         if (onLike != null) IconButton(onClick = onLike) {
             Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like", tint = if (liked) MaterialTheme.colorScheme.primary else Muted)
