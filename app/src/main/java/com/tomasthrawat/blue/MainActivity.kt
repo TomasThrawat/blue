@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.webkit.WebChromeClient
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -30,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
@@ -81,6 +84,7 @@ private fun BlueApp() {
     var youtubeAccessToken by remember { mutableStateOf<String?>(null) }
     var accountStatus by remember { mutableStateOf("Not connected") }
     var loading by remember { mutableStateOf(false) }
+    var selectedSearchTrack by remember { mutableStateOf<Track?>(null) }
 
     val loadLikes: (String) -> Unit = { accessToken ->
         youtubeAccessToken = accessToken
@@ -159,7 +163,7 @@ private fun BlueApp() {
 
     val catalogue = remoteLikes ?: demoTracks
     val safeCurrent = current.coerceIn(0, catalogue.lastIndex.coerceAtLeast(0))
-    val song = catalogue.getOrNull(safeCurrent) ?: demoTracks.first()
+    val song = selectedSearchTrack ?: (catalogue.getOrNull(safeCurrent) ?: demoTracks.first())
     val likedTracks = remoteLikes ?: demoTracks.filter { it.id in likedIds }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Purple, background = Bg, surface = Panel)) {
@@ -168,11 +172,11 @@ private fun BlueApp() {
                 song = song,
                 playing = playing,
                 isLiked = song.videoId != null || song.id in likedIds,
-                close = { expanded = false },
+                close = { expanded = false; selectedSearchTrack = null },
                 toggle = { playing = !playing },
                 like = { if (song.videoId == null) likedIds = if (song.id in likedIds) likedIds - song.id else likedIds + song.id },
-                previous = { current = (safeCurrent - 1 + catalogue.size) % catalogue.size },
-                next = { current = (safeCurrent + 1) % catalogue.size },
+                previous = { selectedSearchTrack = null; current = (safeCurrent - 1 + catalogue.size) % catalogue.size },
+                next = { selectedSearchTrack = null; current = (safeCurrent + 1) % catalogue.size },
                 openYouTubeMusic = {
                     song.videoId?.let { id ->
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/watch?v=" + id))
@@ -185,6 +189,7 @@ private fun BlueApp() {
                 Column {
                     if (catalogue.isNotEmpty()) {
                         MiniPlayer(song, playing, { expanded = true }, { playing = !playing }, {
+                            selectedSearchTrack = null
                             current = (safeCurrent + 1) % catalogue.size
                             playing = false
                         })
@@ -212,12 +217,26 @@ private fun BlueApp() {
                     1 -> SearchScreen(
                         modifier = Modifier.padding(padding),
                         catalogue = catalogue,
-                        accessToken = youtubeAccessToken,
-                        onOpenVideo = { videoId ->
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/watch?v=$videoId"))
-                            context.startActivity(intent)
+                        onPlayVideo = { result ->
+                            val track = Track(
+                                id = "ytmusic:${result.videoId}",
+                                title = result.title,
+                                artist = result.subtitle,
+                                album = result.kind,
+                                tint = Color(0xFF55458B),
+                                duration = result.duration ?: "—",
+                                videoId = result.videoId
+                            )
+                            selectedSearchTrack = track
+                            playing = true
+                            expanded = true
+                        },
+                        onOpenCatalogItem = { result ->
+                            val target = if (result.browseId.isNullOrBlank()) "https://music.youtube.com" else "https://music.youtube.com/browse/${result.browseId}"
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
                         },
                         onPlayLocal = { track ->
+                            selectedSearchTrack = null
                             current = catalogue.indexOf(track).coerceAtLeast(0)
                             playing = false
                             expanded = true
@@ -290,30 +309,34 @@ private fun HomeScreen(
 private fun SearchScreen(
     modifier: Modifier,
     catalogue: List<Track>,
-    accessToken: String?,
-    onOpenVideo: (String) -> Unit,
+    onPlayVideo: (YouTubeMusicSearchResult) -> Unit,
+    onOpenCatalogItem: (YouTubeMusicSearchResult) -> Unit,
     onPlayLocal: (Track) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<YouTubeLikedVideo>>(emptyList()) }
+    var results by remember { mutableStateOf<List<YouTubeMusicSearchResult>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var searched by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var filter by remember { mutableStateOf("All") }
     val scope = rememberCoroutineScope()
     val localMatches = remember(query, catalogue) {
-        catalogue.filter {
+        if (query.isBlank()) emptyList() else catalogue.filter {
             it.title.contains(query, true) || it.artist.contains(query, true) || it.album.contains(query, true)
         }
+    }
+    val filters = listOf("All", "Songs", "Artists", "Albums", "Playlists")
+    val visibleResults = remember(results, filter) {
+        if (filter == "All") results else results.filter { it.kind.equals(filter.removeSuffix("s"), true) }
     }
 
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
         Text("Discover", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Text("Search YouTube music videos", color = Muted, fontSize = 13.sp)
+        Text("Search the YouTube Music catalog", color = Muted, fontSize = 13.sp)
         Spacer(Modifier.height(18.dp))
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(Icons.Default.Search, null, tint = Purple)
@@ -325,38 +348,25 @@ private fun SearchScreen(
                 singleLine = true,
                 textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 14.sp),
                 decorationBox = { inner ->
-                    if (query.isEmpty()) Text("Songs, artists or albums", color = Muted, fontSize = 14.sp)
+                    if (query.isEmpty()) Text("Songs, artists, albums or playlists", color = Muted, fontSize = 14.sp)
                     inner()
                 }
             )
-            if (query.isNotEmpty()) {
-                IconButton(onClick = { query = ""; results = emptyList(); searched = false; error = null },
-                    modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Default.Close, null, tint = Muted)
-                }
+            if (query.isNotEmpty()) IconButton(onClick = { query = ""; results = emptyList(); searched = false; error = null }, modifier = Modifier.size(24.dp)) {
+                Icon(Icons.Default.Close, null, tint = Muted)
             }
         }
         Spacer(Modifier.height(10.dp))
         Button(
             onClick = {
-                if (accessToken.isNullOrBlank()) {
-                    error = "Connect your YouTube account from Home before searching."
-                } else if (query.isNotBlank()) {
-                    scope.launch {
-                        loading = true
-                        searched = true
-                        error = null
-                        try {
-                            results = withContext(Dispatchers.IO) {
-                                YouTubeLikesRepository.searchVideos(accessToken, query.trim())
-                            }
-                        } catch (e: Exception) {
-                            error = e.message ?: "YouTube search failed."
-                            results = emptyList()
-                        } finally {
-                            loading = false
-                        }
-                    }
+                if (query.isNotBlank()) scope.launch {
+                    loading = true; searched = true; error = null
+                    try {
+                        results = withContext(Dispatchers.IO) { YouTubeMusicSearchRepository.search(query.trim()) }
+                    } catch (e: Exception) {
+                        error = e.message ?: "YouTube Music search failed."
+                        results = emptyList()
+                    } finally { loading = false }
                 }
             },
             enabled = !loading && query.isNotBlank(),
@@ -365,34 +375,42 @@ private fun SearchScreen(
             if (loading) CircularProgressIndicator(Modifier.size(17.dp), color = Color.White, strokeWidth = 2.dp)
             else Icon(Icons.Default.Search, null)
             Spacer(Modifier.width(8.dp))
-            Text(if (loading) "Searching…" else "Search YouTube")
+            Text(if (loading) "Searching…" else "Search music")
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            filters.forEach { item ->
+                FilterChip(selected = filter == item, onClick = { filter = item }, label = { Text(item) })
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         when {
             error != null -> Text(error!!, color = Color(0xFFFFA6A6), fontSize = 12.sp)
-            !searched && accessToken.isNullOrBlank() -> Text(
-                "Connect your Google account to search YouTube. Local catalogue matches are shown below.",
-                color = Muted, fontSize = 12.sp
-            )
-            searched && !loading && results.isEmpty() -> Text("No YouTube results found.", color = Muted)
+            searched && !loading && results.isEmpty() -> Text("No music catalog results found.", color = Muted)
+            !searched -> Text("Search songs, artists, albums and playlists.", color = Muted, fontSize = 12.sp)
         }
-        if (results.isNotEmpty()) {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                items(results, key = { it.videoId }) { video ->
-                    val track = Track(
-                        id = "yt-search:${video.videoId}",
-                        title = video.title,
-                        artist = video.channelTitle,
-                        album = "YouTube search result",
-                        tint = Color(0xFF55458B),
-                        duration = "—",
-                        videoId = video.videoId
-                    )
-                    TrackRow(track, { onOpenVideo(video.videoId) })
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            items(visibleResults, key = { "${it.kind}:${it.id}" }) { result ->
+                val track = Track(
+                    id = result.id, title = result.title, artist = result.subtitle,
+                    album = result.kind, tint = Color(0xFF55458B), duration = result.duration ?: "—",
+                    videoId = result.videoId
+                )
+                Row(Modifier.fillMaxWidth().clickable {
+                    if (result.videoId != null) onPlayVideo(result) else onOpenCatalogItem(result)
+                }.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Art(track, Modifier.size(54.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
+                        Text(result.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${result.kind} · ${result.subtitle}", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(if (result.videoId != null) Icons.Default.PlayArrow else Icons.Default.ChevronRight, null, tint = Purple)
                 }
             }
-        } else if (accessToken.isNullOrBlank() && localMatches.isNotEmpty()) {
-            LazyColumn { items(localMatches, key = { it.id }) { track -> TrackRow(track, { onPlayLocal(track) }) } }
+            if (results.isEmpty() && localMatches.isNotEmpty()) {
+                item { Text("Local matches", color = Purple, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp)) }
+                items(localMatches, key = { it.id }) { track -> TrackRow(track, { onPlayLocal(track) }) }
+            }
         }
     }
 }
@@ -446,7 +464,7 @@ private fun PlayerScreen(
     next: () -> Unit,
     openYouTubeMusic: () -> Unit
 ) {
-    var progress by remember(song.id) { mutableFloatStateOf(0.32f) }
+    var progress by remember(song.id) { mutableFloatStateOf(0f) }
     Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF292044), Bg, Bg))).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -456,9 +474,13 @@ private fun PlayerScreen(
             Spacer(Modifier.weight(1f))
             Icon(Icons.Default.MoreHoriz, null, tint = Color.White)
         }
-        Spacer(Modifier.weight(0.7f))
-        Art(song, Modifier.fillMaxWidth().aspectRatio(1f), large = true)
-        Spacer(Modifier.weight(0.7f))
+        Spacer(Modifier.height(12.dp))
+        if (song.videoId != null) {
+            YouTubeEmbeddedPlayer(song.videoId, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+        } else {
+            Art(song, Modifier.fillMaxWidth().aspectRatio(1f), large = true)
+        }
+        Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(song.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -468,20 +490,11 @@ private fun PlayerScreen(
                 Icon(if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like", tint = if (isLiked) Purple else Muted)
             }
         }
-        Slider(progress, { progress = it }, enabled = song.videoId == null,
-            colors = SliderDefaults.colors(thumbColor = Purple, activeTrackColor = Purple, inactiveTrackColor = Color(0xFF49445D)))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("—:—", color = Muted, fontSize = 11.sp)
-            Text(song.duration, color = Muted, fontSize = 11.sp)
-        }
-        Spacer(Modifier.height(12.dp))
-        if (song.videoId != null) {
-            Button(onClick = openYouTubeMusic, colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
-                Icon(Icons.Default.OpenInNew, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Open in YouTube Music")
+        if (song.videoId == null) {
+            Slider(progress, { progress = it }, colors = SliderDefaults.colors(thumbColor = Purple, activeTrackColor = Purple, inactiveTrackColor = Color(0xFF49445D)))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("—:—", color = Muted, fontSize = 11.sp); Text(song.duration, color = Muted, fontSize = 11.sp)
             }
-        } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = previous) { Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(34.dp)) }
                 FilledIconButton(onClick = toggle, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Purple)) {
@@ -489,11 +502,35 @@ private fun PlayerScreen(
                 }
                 IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(34.dp)) }
             }
+            Text("Sample track · local audio playback is not connected.", color = Muted, fontSize = 10.sp)
+        } else {
+            Text("Playback is provided by the official embedded YouTube player.", color = Muted, fontSize = 10.sp)
         }
         Spacer(Modifier.weight(1f))
-        Text(if (song.videoId != null) "Playback opens in the official YouTube Music app." else "Sample track · audio engine not connected yet.", color = Muted, fontSize = 10.sp)
         Spacer(Modifier.height(18.dp))
     }
+}
+
+@Composable
+private fun YouTubeEmbeddedPlayer(videoId: String, modifier: Modifier = Modifier) {
+    AndroidView(
+        modifier = modifier.clip(RoundedCornerShape(18.dp)),
+        factory = { context ->
+            WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.mediaPlaybackRequiresUserGesture = false
+                webChromeClient = WebChromeClient()
+                loadUrl("https://www.youtube.com/embed/$videoId?playsinline=1&autoplay=1&controls=1")
+            }
+        },
+        update = { view ->
+            if (view.tag != videoId) {
+                view.tag = videoId
+                view.loadUrl("https://www.youtube.com/embed/$videoId?playsinline=1&autoplay=1&controls=1")
+            }
+        }
+    )
 }
 
 @Composable
