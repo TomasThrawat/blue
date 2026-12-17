@@ -181,10 +181,12 @@ private fun BlueApp() {
         } else {
             Scaffold(containerColor = Bg, bottomBar = {
                 Column {
-                    MiniPlayer(song, playing, { expanded = true }, { playing = !playing }, {
-                        current = (safeCurrent + 1) % catalogue.size
-                        playing = false
-                    })
+                    if (catalogue.isNotEmpty()) {
+                        MiniPlayer(song, playing, { expanded = true }, { playing = !playing }, {
+                            current = (safeCurrent + 1) % catalogue.size
+                            playing = false
+                        })
+                    }
                     NavigationBar(containerColor = Color(0xFF11101F)) {
                         val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic)
                         val names = listOf("Home", "Search", "Library")
@@ -323,7 +325,12 @@ private fun LibraryScreen(
         Spacer(Modifier.height(16.dp))
         if (likedTracks.isEmpty()) Text("No liked items loaded.", color = Muted)
         else LazyColumn { items(likedTracks) { track ->
-            TrackRow(track, { onPlay(track) }, liked = true, onLike = { onLike(track.id) })
+            TrackRow(
+                track,
+                { onPlay(track) },
+                liked = true,
+                onLike = if (track.videoId == null) ({ onLike(track.id) }) else null
+            )
         } }
     }
 }
