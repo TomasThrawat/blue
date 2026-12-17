@@ -1,8 +1,14 @@
 package com.tomasthrawat.blue
 
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -23,59 +29,192 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Bg = Color(0xFF090914)
 private val Panel = Color(0xFF19172B)
 private val Purple = Color(0xFFA58BFF)
 private val Muted = Color(0xFFAAA7BF)
-private data class Track(val id: String, val title: String, val artist: String, val album: String, val tint: Color, val duration: String)
-private val tracks = listOf(
+private const val YOUTUBE_READONLY = "https://www.googleapis.com/auth/youtube.readonly"
+
+private data class Track(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val tint: Color,
+    val duration: String,
+    val videoId: String? = null
+)
+
+private val demoTracks = listOf(
     Track("1","Midnight City","M83","Hurry Up, We're Dreaming",Color(0xFF6652B8),"4:03"),
     Track("2","After Dark","Mr.Kitty","Time",Color(0xFF315C8B),"4:17"),
     Track("3","Space Song","Beach House","Depression Cherry",Color(0xFF526A9F),"5:20"),
     Track("4","Sunset Lover","Petit Biscuit","Presence",Color(0xFFBD8152),"3:57"),
-    Track("5","The Less I Know The Better","Tame Impala","Currents",Color(0xFFB76C72),"3:36"),
-    Track("6","A Real Hero","College & Electric Youth","Drive",Color(0xFF4C777D),"4:27")
+    Track("5","The Less I Know The Better","Tame Impala","Currents",Color(0xFFB76C72),"3:36")
 )
 
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { BlueApp() } }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { BlueApp() }
+    }
 }
 
 @Composable
 private fun BlueApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
     var current by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
-    var liked by remember { mutableStateOf(setOf("1","3","5")) }
-    val song = tracks[current]
+    var likedIds by remember { mutableStateOf(setOf("1","3","5")) }
+    var remoteLikes by remember { mutableStateOf<List<Track>?>(null) }
+    var accountStatus by remember { mutableStateOf("Not connected") }
+    var loading by remember { mutableStateOf(false) }
+
+    val loadLikes: (String) -> Unit = { accessToken ->
+        loading = true
+        accountStatus = "Loading YouTube likes…"
+        scope.launch {
+            try {
+                val videos = withContext(Dispatchers.IO) {
+                    YouTubeLikesRepository.fetchLikedVideos(accessToken)
+                }
+                remoteLikes = videos.map { video ->
+                    Track(
+                        id = "yt:${video.videoId}",
+                        title = video.title,
+                        artist = video.channelTitle,
+                        album = "YouTube liked video",
+                        tint = Color(0xFF55458B),
+                        duration = "—",
+                        videoId = video.videoId
+                    )
+                }
+                current = 0
+                accountStatus = "Connected · ${videos.size} liked videos"
+            } catch (error: Exception) {
+                accountStatus = "Could not load likes: ${error.message ?: "unknown error"}"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    val authLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            try {
+                val authorization = Identity.getAuthorizationClient(context)
+                    .getAuthorizationResultFromIntent(result.data!!)
+                val token = authorization.accessToken
+                if (!token.isNullOrBlank()) loadLikes(token)
+                else accountStatus = "Google did not return an access token."
+            } catch (error: Exception) {
+                accountStatus = "Authorization failed: ${error.message ?: "unknown error"}"
+            }
+        } else {
+            accountStatus = "Google account authorization was cancelled."
+        }
+    }
+
+    val connectYouTube: () -> Unit = {
+        accountStatus = "Waiting for Google authorization…"
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(YOUTUBE_READONLY)))
+            .build()
+        Identity.getAuthorizationClient(context).authorize(request)
+            .addOnSuccessListener { authorization ->
+                if (authorization.hasResolution()) {
+                    val pendingIntent = authorization.pendingIntent
+                    if (pendingIntent != null) {
+                        authLauncher.launch(
+                            IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                        )
+                    } else {
+                        accountStatus = "Google authorization needs another attempt."
+                    }
+                } else {
+                    val token = authorization.accessToken
+                    if (!token.isNullOrBlank()) loadLikes(token)
+                    else accountStatus = "Google did not return an access token."
+                }
+            }
+            .addOnFailureListener { error ->
+                accountStatus = "Google authorization failed: ${error.message ?: "unknown error"}"
+            }
+    }
+
+    val catalogue = remoteLikes ?: demoTracks
+    val safeCurrent = current.coerceIn(0, catalogue.lastIndex.coerceAtLeast(0))
+    val song = catalogue.getOrNull(safeCurrent) ?: demoTracks.first()
+    val likedTracks = remoteLikes ?: demoTracks.filter { it.id in likedIds }
+
     MaterialTheme(colorScheme = darkColorScheme(primary = Purple, background = Bg, surface = Panel)) {
         if (expanded) {
-            PlayerScreen(song, playing, song.id in liked,
+            PlayerScreen(
+                song = song,
+                playing = playing,
+                isLiked = song.videoId != null || song.id in likedIds,
                 close = { expanded = false },
                 toggle = { playing = !playing },
-                like = { liked = if (song.id in liked) liked - song.id else liked + song.id },
-                previous = { current = (current - 1 + tracks.size) % tracks.size },
-                next = { current = (current + 1) % tracks.size })
+                like = { if (song.videoId == null) likedIds = if (song.id in likedIds) likedIds - song.id else likedIds + song.id },
+                previous = { current = (safeCurrent - 1 + catalogue.size) % catalogue.size },
+                next = { current = (safeCurrent + 1) % catalogue.size },
+                openYouTubeMusic = {
+                    song.videoId?.let { id ->
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/watch?v=" + id))
+                        context.startActivity(intent)
+                    }
+                }
+            )
         } else {
             Scaffold(containerColor = Bg, bottomBar = {
                 Column {
-                    MiniPlayer(song, playing, { expanded = true }, { playing = !playing }, { current = (current + 1) % tracks.size; playing = true })
+                    MiniPlayer(song, playing, { expanded = true }, { playing = !playing }, {
+                        current = (safeCurrent + 1) % catalogue.size
+                        playing = false
+                    })
                     NavigationBar(containerColor = Color(0xFF11101F)) {
                         val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic)
-                        val names = listOf("Home","Search","Library")
-                        icons.forEachIndexed { i, icon -> NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, names[i]) }, label = { Text(names[i]) }) }
+                        val names = listOf("Home", "Search", "Library")
+                        icons.forEachIndexed { index, icon ->
+                            NavigationBarItem(selected = tab == index, onClick = { tab = index },
+                                icon = { Icon(icon, names[index]) }, label = { Text(names[index]) })
+                        }
                     }
                 }
             }) { padding ->
                 when (tab) {
-                    0 -> Home(Modifier.padding(padding), liked.size, { current = it; playing = true; expanded = true }, { tab = 2 })
-                    1 -> Search(Modifier.padding(padding), { current = it; playing = true; expanded = true })
-                    else -> Library(Modifier.padding(padding), tracks.filter { it.id in liked },
-                        { t -> current = tracks.indexOf(t).coerceAtLeast(0); playing = true; expanded = true },
-                        { id -> liked = if (id in liked) liked - id else liked + id },
-                        { val i = tracks.indexOfFirst { it.id in liked }; if (i >= 0) { current = i; playing = true; expanded = true } })
+                    0 -> HomeScreen(
+                        modifier = Modifier.padding(padding),
+                        catalogue = catalogue,
+                        accountStatus = accountStatus,
+                        loading = loading,
+                        onConnect = connectYouTube,
+                        onPlay = { index -> current = index; playing = false; expanded = true },
+                        onLibrary = { tab = 2 }
+                    )
+                    1 -> SearchScreen(Modifier.padding(padding), catalogue) { index ->
+                        current = index; playing = false; expanded = true
+                    }
+                    else -> LibraryScreen(
+                        Modifier.padding(padding),
+                        likedTracks,
+                        onPlay = { track -> current = catalogue.indexOf(track).coerceAtLeast(0); playing = false; expanded = true },
+                        onLike = { id -> likedIds = if (id in likedIds) likedIds - id else likedIds + id },
+                        onPlayAll = { if (catalogue.isNotEmpty()) { current = 0; playing = false; expanded = true } }
+                    )
                 }
             }
         }
@@ -83,7 +222,15 @@ private fun BlueApp() {
 }
 
 @Composable
-private fun Home(modifier: Modifier, likedCount: Int, play: (Int) -> Unit, openLibrary: () -> Unit) {
+private fun HomeScreen(
+    modifier: Modifier,
+    catalogue: List<Track>,
+    accountStatus: String,
+    loading: Boolean,
+    onConnect: () -> Unit,
+    onPlay: (Int) -> Unit,
+    onLibrary: () -> Unit
+) {
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item {
             Spacer(Modifier.height(18.dp))
@@ -91,76 +238,108 @@ private fun Home(modifier: Modifier, likedCount: Int, play: (Int) -> Unit, openL
             Text("Good evening", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         }
         item {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Brush.linearGradient(listOf(Color(0xFF553D91), Color(0xFF211D42), Panel))).padding(20.dp)) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
+                .background(Brush.linearGradient(listOf(Color(0xFF553D91), Color(0xFF211D42), Panel))).padding(20.dp)) {
                 Text("YOUR MUSIC", color = Color(0xFFD9CEFF), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                 Spacer(Modifier.height(9.dp))
                 Text("Everything you love.\nAll in one place.", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold, lineHeight = 30.sp)
                 Spacer(Modifier.height(12.dp))
-                Text("YouTube Music account connection is the next integration step.", color = Color(0xFFD0C7E8), fontSize = 12.sp)
+                Text("YouTube account: $accountStatus", color = Color(0xFFD0C7E8), fontSize = 12.sp)
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onConnect, enabled = !loading, colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+                    if (loading) CircularProgressIndicator(Modifier.size(17.dp), color = Color.White, strokeWidth = 2.dp)
+                    else Icon(Icons.Default.AccountCircle, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (loading) "Syncing…" else "Connect YouTube account")
+                }
+                Text("This reads your YouTube liked videos. It may include non-music videos.", color = Color(0xFFD0C7E8), fontSize = 10.sp)
             }
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Your liked songs", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("$likedCount songs in this local preview", color = Muted, fontSize = 12.sp)
+                    Text("Liked videos", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("${catalogue.size} items shown", color = Muted, fontSize = 12.sp)
                 }
-                TextButton(onClick = openLibrary) { Text("SEE ALL", color = Purple) }
+                TextButton(onClick = onLibrary) { Text("SEE ALL", color = Purple) }
             }
         }
-        items(tracks.take(5)) { t -> TrackRow(t, { play(tracks.indexOf(t)) }) }
+        items(catalogue.take(8)) { track ->
+            TrackRow(track, { onPlay(catalogue.indexOf(track)) })
+        }
         item { Spacer(Modifier.height(12.dp)) }
     }
 }
 
 @Composable
-private fun Search(modifier: Modifier, play: (Int) -> Unit) {
+private fun SearchScreen(modifier: Modifier, catalogue: List<Track>, onPlay: (Int) -> Unit) {
     var query by remember { mutableStateOf("") }
-    val matches = remember(query) { tracks.filter { it.title.contains(query, true) || it.artist.contains(query, true) || it.album.contains(query, true) } }
+    val matches = remember(query, catalogue) {
+        catalogue.filter { it.title.contains(query, true) || it.artist.contains(query, true) || it.album.contains(query, true) }
+    }
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
         Text("Discover", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Text("Search this preview catalogue", color = Muted, fontSize = 13.sp)
+        Text("Search your loaded catalogue", color = Muted, fontSize = 13.sp)
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Search, null, tint = Purple)
             Spacer(Modifier.width(10.dp))
-            BasicTextField(query, { query = it }, Modifier.weight(1f), singleLine = true, textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 14.sp), decorationBox = { inner ->
-                if (query.isEmpty()) Text("Songs, artists or albums", color = Muted, fontSize = 14.sp)
-                inner()
-            })
+            BasicTextField(query, { query = it }, Modifier.weight(1f), singleLine = true,
+                textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 14.sp),
+                decorationBox = { inner -> if (query.isEmpty()) Text("Songs, artists or albums", color = Muted, fontSize = 14.sp); inner() })
             if (query.isNotEmpty()) IconButton(onClick = { query = "" }, modifier = Modifier.size(24.dp)) { Icon(Icons.Default.Close, null, tint = Muted) }
         }
         Spacer(Modifier.height(14.dp))
-        if (matches.isEmpty()) Text("No matches in the preview catalogue.", color = Muted)
-        else LazyColumn { items(matches) { t -> TrackRow(t, { play(tracks.indexOf(t)) }) } }
+        if (matches.isEmpty()) Text("No matches.", color = Muted)
+        else LazyColumn { items(matches) { track -> TrackRow(track, { onPlay(catalogue.indexOf(track)) }) } }
     }
 }
 
 @Composable
-private fun Library(modifier: Modifier, liked: List<Track>, play: (Track) -> Unit, toggleLike: (String) -> Unit, playAll: () -> Unit) {
+private fun LibraryScreen(
+    modifier: Modifier,
+    likedTracks: List<Track>,
+    onPlay: (Track) -> Unit,
+    onLike: (String) -> Unit,
+    onPlayAll: () -> Unit
+) {
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
         Text("Your library", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Text("Your music collection", color = Muted, fontSize = 13.sp)
+        Text("Your liked collection", color = Muted, fontSize = 13.sp)
         Spacer(Modifier.height(20.dp))
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Brush.linearGradient(listOf(Color(0xFF644BB2), Color(0xFF282044)))).clickable { playAll() }.padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF644BB2), Color(0xFF282044))))
+            .clickable { onPlayAll() }.padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Favorite, null, tint = Color.White, modifier = Modifier.size(30.dp))
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text("Liked songs", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Text("${liked.size} songs · Local preview", color = Color(0xFFD8D0F2), fontSize = 12.sp)
+                Text("Liked videos", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text("${likedTracks.size} items", color = Color(0xFFD8D0F2), fontSize = 12.sp)
             }
             Icon(Icons.Default.PlayArrow, null, tint = Color.White)
         }
         Spacer(Modifier.height(16.dp))
-        if (liked.isEmpty()) Text("No liked tracks yet.", color = Muted)
-        else LazyColumn { items(liked) { t -> TrackRow(t, { play(t) }, liked = true, onLike = { toggleLike(t.id) }) } }
+        if (likedTracks.isEmpty()) Text("No liked items loaded.", color = Muted)
+        else LazyColumn { items(likedTracks) { track ->
+            TrackRow(track, { onPlay(track) }, liked = true, onLike = { onLike(track.id) })
+        } }
     }
 }
 
 @Composable
-private fun PlayerScreen(song: Track, playing: Boolean, isLiked: Boolean, close: () -> Unit, toggle: () -> Unit, like: () -> Unit, previous: () -> Unit, next: () -> Unit) {
+private fun PlayerScreen(
+    song: Track,
+    playing: Boolean,
+    isLiked: Boolean,
+    close: () -> Unit,
+    toggle: () -> Unit,
+    like: () -> Unit,
+    previous: () -> Unit,
+    next: () -> Unit,
+    openYouTubeMusic: () -> Unit
+) {
     var progress by remember(song.id) { mutableFloatStateOf(0.32f) }
     Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF292044), Bg, Bg))).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(16.dp))
@@ -179,23 +358,34 @@ private fun PlayerScreen(song: Track, playing: Boolean, isLiked: Boolean, close:
                 Text(song.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(song.artist, color = Muted, fontSize = 14.sp)
             }
-            IconButton(onClick = like) { Icon(if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like", tint = if (isLiked) Purple else Muted) }
+            IconButton(onClick = like, enabled = song.videoId == null) {
+                Icon(if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like", tint = if (isLiked) Purple else Muted)
+            }
         }
-        Slider(progress, { progress = it }, colors = SliderDefaults.colors(thumbColor = Purple, activeTrackColor = Purple, inactiveTrackColor = Color(0xFF49445D)))
+        Slider(progress, { progress = it }, enabled = song.videoId == null,
+            colors = SliderDefaults.colors(thumbColor = Purple, activeTrackColor = Purple, inactiveTrackColor = Color(0xFF49445D)))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("1:18", color = Muted, fontSize = 11.sp)
+            Text("—:—", color = Muted, fontSize = 11.sp)
             Text(song.duration, color = Muted, fontSize = 11.sp)
         }
         Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = previous) { Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(34.dp)) }
-            FilledIconButton(onClick = toggle, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Purple)) {
-                Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Color.White, modifier = Modifier.size(36.dp))
+        if (song.videoId != null) {
+            Button(onClick = openYouTubeMusic, colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+                Icon(Icons.Default.OpenInNew, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Open in YouTube Music")
             }
-            IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(34.dp)) }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = previous) { Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(34.dp)) }
+                FilledIconButton(onClick = toggle, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Purple)) {
+                    Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Color.White, modifier = Modifier.size(36.dp))
+                }
+                IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(34.dp)) }
+            }
         }
         Spacer(Modifier.weight(1f))
-        Text("Player controls are a UI preview; audio is not connected yet.", color = Muted, fontSize = 10.sp)
+        Text(if (song.videoId != null) "Playback opens in the official YouTube Music app." else "Sample track · audio engine not connected yet.", color = Muted, fontSize = 10.sp)
         Spacer(Modifier.height(18.dp))
     }
 }
@@ -206,16 +396,18 @@ private fun TrackRow(track: Track, onClick: () -> Unit, liked: Boolean = false, 
         Art(track, Modifier.size(54.dp))
         Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
             Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(track.artist, color = Muted, fontSize = 12.sp)
+            Text(track.artist, color = Muted, fontSize = 12.sp, maxLines = 1)
         }
-        if (onLike != null) IconButton(onClick = onLike) { Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like", tint = if (liked) Purple else Muted) }
-        else IconButton(onClick = onClick) { Icon(Icons.Default.MoreHoriz, "More", tint = Muted) }
+        if (onLike != null) IconButton(onClick = onLike) {
+            Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like", tint = if (liked) Purple else Muted)
+        } else IconButton(onClick = onClick) { Icon(Icons.Default.MoreHoriz, "More", tint = Muted) }
     }
 }
 
 @Composable
 private fun Art(track: Track, modifier: Modifier = Modifier, large: Boolean = false) {
-    Box(modifier.clip(RoundedCornerShape(if (large) 30.dp else 13.dp)).background(Brush.linearGradient(listOf(track.tint, Color(0xFF211D42), Panel))), contentAlignment = Alignment.Center) {
+    Box(modifier.clip(RoundedCornerShape(if (large) 30.dp else 13.dp))
+        .background(Brush.linearGradient(listOf(track.tint, Color(0xFF211D42), Panel))), contentAlignment = Alignment.Center) {
         Text("♪", color = Color.White, fontSize = if (large) 112.sp else 27.sp)
     }
 }
@@ -230,7 +422,9 @@ private fun MiniPlayer(track: Track, playing: Boolean, open: () -> Unit, toggle:
                 Text(track.artist, color = Muted, fontSize = 11.sp)
             }
         }
-        IconButton(onClick = toggle) { Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Color.White) }
+        IconButton(onClick = toggle, enabled = track.videoId == null) {
+            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Color.White)
+        }
         IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White) }
     }
 }
