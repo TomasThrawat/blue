@@ -2,6 +2,7 @@ package com.tomasthrawat.blue
 
 import android.app.Activity
 import android.content.Intent
+import android.content.ComponentName
 import android.app.DownloadManager
 import android.os.Environment
 import android.provider.OpenableColumns
@@ -33,7 +34,11 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.media3.common.MediaItem
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,8 +109,52 @@ private fun BlueApp() {
     var localTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var showBatchDownload by remember { mutableStateOf(false) }
     var downloadUrls by remember { mutableStateOf("") }
-    val audioPlayer = remember(context) { ExoPlayer.Builder(context).build() }
-    DisposableEffect(audioPlayer) { onDispose { audioPlayer.release() } }
+    var mediaController by remember { mutableStateOf<MediaController?>(null) }
+    DisposableEffect(context) {
+        var disposed = false
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val controllerFuture = MediaController.Builder(context, token).buildAsync()
+        controllerFuture.addListener({
+            if (!disposed) runCatching { mediaController = controllerFuture.get() }
+        }, ContextCompat.getMainExecutor(context))
+        onDispose {
+            disposed = true
+            MediaController.releaseFuture(controllerFuture)
+            mediaController = null
+        }
+    }
+    DisposableEffect(mediaController) {
+        val controller = mediaController
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+        }
+        controller?.addListener(listener)
+        onDispose { controller?.removeListener(listener) }
+    }
+    val playLocalTrack: (Track) -> Unit = { track ->
+        val uri = track.localUri
+        val controller = mediaController
+        if (uri != null && controller != null) {
+            val item = MediaItem.Builder().setUri(uri).setMediaMetadata(
+                MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build()
+            ).build()
+            controller.setMediaItem(item)
+            controller.prepare()
+            controller.play()
+            playing = true
+        }
+    }
+    val togglePlayback: () -> Unit = {
+        mediaController?.let { controller ->
+            if (controller.isPlaying) {
+                controller.pause()
+                playing = false
+            } else {
+                controller.play()
+                playing = true
+            }
+        }
+    }
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val imported = uris.mapNotNull { uri ->
             try {
@@ -196,6 +245,17 @@ private fun BlueApp() {
     val safeCurrent = current.coerceIn(0, catalogue.lastIndex.coerceAtLeast(0))
     val song = selectedSearchTrack ?: (catalogue.getOrNull(safeCurrent) ?: demoTracks.first())
     val likedTracks = remoteLikes ?: demoTracks.filter { it.id in likedIds }
+    val selectCatalogueTrack: (Int) -> Unit = { index ->
+        val track = catalogue.getOrNull(index)
+        if (track != null) {
+            current = index
+            selectedSearchTrack = null
+            if (track.localUri != null) playLocalTrack(track) else {
+                mediaController?.pause()
+                playing = false
+            }
+        }
+    }
 
     val appColors = darkColorScheme(primary = Purple, onPrimary = Color(0xFF001A35), secondary = BlueGlow, background = Bg, onBackground = Color.White, surface = Panel, onSurface = Color.White, surfaceVariant = Color(0xFF0B2048), onSurfaceVariant = Muted)
     MaterialTheme(colorScheme = appColors) {
@@ -215,10 +275,10 @@ private fun BlueApp() {
                 playing = playing,
                 isLiked = song.videoId != null || song.id in likedIds,
                 close = { expanded = false; selectedSearchTrack = null },
-                toggle = { if (song.localUri != null) { if (audioPlayer.isPlaying) audioPlayer.pause() else audioPlayer.play(); playing = audioPlayer.isPlaying } else playing = !playing },
+                toggle = { if (song.localUri != null) togglePlayback() },
                 like = { if (song.videoId == null) likedIds = if (song.id in likedIds) likedIds - song.id else likedIds + song.id },
-                previous = { selectedSearchTrack = null; current = (safeCurrent - 1 + catalogue.size) % catalogue.size },
-                next = { selectedSearchTrack = null; current = (safeCurrent + 1) % catalogue.size },
+                previous = { selectCatalogueTrack((safeCurrent - 1 + catalogue.size) % catalogue.size) },
+                next = { selectCatalogueTrack((safeCurrent + 1) % catalogue.size) },
                 openYouTubeMusic = {
                     song.videoId?.let { id ->
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/watch?v=" + id))
@@ -230,10 +290,8 @@ private fun BlueApp() {
             Scaffold(containerColor = MaterialTheme.colorScheme.background, bottomBar = {
                 Column {
                     if (catalogue.isNotEmpty()) {
-                        MiniPlayer(song, playing, { expanded = true }, { playing = !playing }, {
-                            selectedSearchTrack = null
-                            current = (safeCurrent + 1) % catalogue.size
-                            playing = false
+                        MiniPlayer(song, playing, { expanded = true }, togglePlayback, {
+                            selectCatalogueTrack((safeCurrent + 1) % catalogue.size)
                         })
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).clip(RoundedCornerShape(28.dp)).background(Color(0xFF061735)).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
@@ -260,7 +318,7 @@ private fun BlueApp() {
                         onPlay = { index ->
                             current = index; selectedSearchTrack = null; expanded = true
                             val track = catalogue.getOrNull(index)
-                            if (track?.localUri != null) { audioPlayer.setMediaItem(MediaItem.fromUri(track.localUri)); audioPlayer.prepare(); audioPlayer.play(); playing = true } else playing = false
+                            if (track?.localUri != null) playLocalTrack(track) else playing = false
                         },
                         onLibrary = { if (tab != 2) { tab = 2; tabHistory = tabHistory + 2 } },
                         onImportAudio = { audioPicker.launch(arrayOf("audio/*")) },
@@ -292,7 +350,7 @@ private fun BlueApp() {
                         likedTracks,
                         onPlay = { track ->
                             current = catalogue.indexOf(track).coerceAtLeast(0); selectedSearchTrack = track; expanded = true
-                            if (track.localUri != null) { audioPlayer.setMediaItem(MediaItem.fromUri(track.localUri)); audioPlayer.prepare(); audioPlayer.play(); playing = true } else playing = false
+                            if (track.localUri != null) playLocalTrack(track) else playing = false
                         },
                         onLike = { id -> likedIds = if (id in likedIds) likedIds - id else likedIds + id },
                         onPlayAll = { if (catalogue.isNotEmpty()) { current = 0; playing = false; expanded = true } }
@@ -584,7 +642,7 @@ private fun PlayerScreen(
                 }
                 IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(34.dp)) }
             }
-            Text("if (song.localUri != null) "Playing local audio with Media3" else "Demo item · import audio to play"", color = Muted, fontSize = 10.sp)
+            Text(if (song.localUri != null) "Playing local audio with Media3" else "Demo item · import audio to play", color = Muted, fontSize = 10.sp)
         } else {
             Text("Playback is provided by the official embedded YouTube player.", color = Muted, fontSize = 10.sp)
         }
