@@ -74,7 +74,9 @@ import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.collectLatest
 
 private val Bg = Color.Black
@@ -332,12 +334,13 @@ private fun BlueApp() {
 
     LaunchedEffect(Unit) {
         while (true) {
-            delay(400)
-            if (currentTrack != null) {
+            val hasTrack = currentTrack != null
+            if (hasTrack) {
                 playerPositionMs = PlayerController.positionMs()
                 playerDurationMs = PlayerController.durationMs()
                 playing = PlayerController.isPlaying()
             }
+            delay(if (playing) 100L else 300L)
         }
     }
 
@@ -485,7 +488,7 @@ private fun BlueApp() {
                     next = ::nextTrack,
                     toggleLike = { toggleLike(currentTrack) },
                     onDownload = { downloadTrack(currentTrack) },
-                    onSeek = { position -> PlayerController.seekTo(position); playerPositionMs = position },
+                    onSeek = { position -> PlayerController.seekTo(position) },
                     modifier = Modifier.fillMaxWidth().fillMaxHeight(),
                 )
             }
@@ -773,12 +776,28 @@ private fun PlayerScreen(
     liked: Boolean, downloading: Boolean, close: () -> Unit, toggle: () -> Unit, previous: () -> Unit, next: () -> Unit,
     toggleLike: () -> Unit, onDownload: () -> Unit, onSeek: (Long) -> Unit, modifier: Modifier = Modifier,
 ) {
-    var sliderPosition by remember(track.videoId, durationMs) { mutableFloatStateOf(0f) }
-    var isDraggingSlider by remember(track.videoId, durationMs) { mutableStateOf(false) }
-    val hasDuration = durationMs > 0L
-    val displayedPositionMs = if (isDraggingSlider && hasDuration) {
-        (sliderPosition.coerceIn(0f, 1f) * durationMs).toLong().coerceIn(0L, durationMs)
-    } else positionMs.coerceAtLeast(0L)
+    var sliderPosition by remember(track.videoId) { mutableFloatStateOf(0f) }
+    var isDraggingSlider by remember(track.videoId) { mutableStateOf(false) }
+    var pendingSeekMs by remember(track.videoId) { mutableStateOf<Long?>(null) }
+    val effectiveDurationMs = durationMs.takeIf { it > 0L } ?: parseTrackDurationMs(track.duration) ?: 0L
+    val hasDuration = effectiveDurationMs > 0L
+    val latestPositionMs by rememberUpdatedState(positionMs)
+
+    LaunchedEffect(track.videoId, pendingSeekMs) {
+        val requestedPosition = pendingSeekMs ?: return@LaunchedEffect
+        withTimeoutOrNull(5_000L) {
+            snapshotFlow { latestPositionMs }.first { actualPosition ->
+                kotlin.math.abs(actualPosition - requestedPosition) <= 1_500L
+            }
+        }
+        if (pendingSeekMs == requestedPosition) pendingSeekMs = null
+    }
+
+    val displayedPositionMs = when {
+        isDraggingSlider && hasDuration -> (sliderPosition.coerceIn(0f, 1f) * effectiveDurationMs).toLong()
+        pendingSeekMs != null -> pendingSeekMs ?: positionMs
+        else -> positionMs
+    }.coerceIn(0L, effectiveDurationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
 
     Column(modifier.fillMaxSize().background(Color.Black).padding(horizontal = 23.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(12.dp))
@@ -809,7 +828,7 @@ private fun PlayerScreen(
         }
         Slider(
             value = if (hasDuration) {
-                if (isDraggingSlider) sliderPosition else (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                (displayedPositionMs.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
             } else 0f,
             onValueChange = { value ->
                 if (hasDuration) {
@@ -819,7 +838,8 @@ private fun PlayerScreen(
             },
             onValueChangeFinished = {
                 if (isDraggingSlider && hasDuration) {
-                    val targetMs = (sliderPosition.coerceIn(0f, 1f) * durationMs).toLong().coerceIn(0L, durationMs)
+                    val targetMs = (sliderPosition.coerceIn(0f, 1f) * effectiveDurationMs).toLong().coerceIn(0L, effectiveDurationMs)
+                    pendingSeekMs = targetMs
                     onSeek(targetMs)
                 }
                 isDraggingSlider = false
@@ -829,7 +849,7 @@ private fun PlayerScreen(
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(formatDuration(displayedPositionMs), color = Muted, fontSize = 11.sp)
-            Text(if (hasDuration) formatDuration(durationMs) else track.duration.ifBlank { "—" }, color = Muted, fontSize = 11.sp)
+            Text(if (hasDuration) formatDuration(effectiveDurationMs) else track.duration.ifBlank { "—" }, color = Muted, fontSize = 11.sp)
         }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
@@ -893,6 +913,20 @@ private fun EmptyState(title: String, subtitle: String) {
         Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
         Spacer(Modifier.height(5.dp)); Text(subtitle, color = Muted, fontSize = 11.sp)
     }
+}
+
+private fun parseTrackDurationMs(value: String): Long? {
+    val parts = value.trim().split(':')
+    if (parts.size !in 2..3 || parts.any { it.isBlank() }) return null
+    val numbers = parts.map { it.toLongOrNull() ?: return null }
+    if (numbers.first() < 0L || numbers.drop(1).any { it < 0L || it >= 60L }) return null
+    var seconds = 0L
+    for (part in numbers) {
+        if (seconds > (Long.MAX_VALUE - part) / 60L) return null
+        seconds = seconds * 60L + part
+    }
+    if (seconds == 0L || seconds > Long.MAX_VALUE / 1_000L) return null
+    return seconds * 1_000L
 }
 
 private fun formatDuration(ms: Long): String {
