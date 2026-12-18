@@ -13,11 +13,11 @@ Blue is an Android music player built with Kotlin and Jetpack Compose. Its YouTu
 
 ## Playback
 
-Blue uses InnerTubeX's stream extractor and QuackJS-backed player cipher handling, then sends the resolved audio URL and its required request headers to Media3 ExoPlayer. A WebView-backed BotGuard PO Token provider is injected into InnerTubeX using the GPL-3.0 `zemer-cipher` Android library. Blue does not add a separate Google Sign-In / YouTube Data API account path.
+Blue uses InnerTubeX's stream extractor and QuackJS-backed player cipher handling, then sends the resolved audio URL and its required request headers to Media3 ExoPlayer. The app does not implement its own signature-cipher parser or a separate Google Sign-In / YouTube Data API account path.
 
-Blue is licensed under **GPL-3.0**. Its playback stack includes the GPL-3.0 projects [MetrolistGroup/innertubex](https://github.com/MetrolistGroup/innertubex) and [ZemerTeam/zemer-cipher](https://github.com/ZemerTeam/zemer-cipher). Exact dependency revisions and notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Blue is distributed under **GPL-3.0**; see `LICENSE`. Its InnerTubeX dependency is also GPL-3.0 and is pinned to commit `1956379e0a4518760b667e673e5ab60460314842`. Third-party attribution is listed in `THIRD_PARTY_NOTICES.md`. Blue does not copy Metrolist source files.
 
-YouTube's web interfaces and stream availability can change. Playback availability can depend on YouTube's client requirements and session state. Sign in again when the stored session expires. Blue uses the WebView session already established by account login. Blue does not store PO Token values in its own app preferences. The upstream token library has Timber diagnostic calls; production builds should not plant an unrestricted Timber logging tree.
+YouTube's web interfaces and stream availability can change. Playback availability can depend on YouTube's client requirements and session state. Sign in again when the stored session expires.
 
 ## Build
 
