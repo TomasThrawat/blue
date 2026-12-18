@@ -41,5 +41,10 @@ dependencies {
     implementation("io.ktor:ktor-client-okhttp:3.6.2")
     implementation("io.ktor:ktor-client-content-negotiation:3.6.2")
     implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.2")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.jakewharton.timber:timber:5.0.1")
+    implementation("com.github.ZemerTeam.zemer-cipher:library:f1c3e62b2d9ed1bb5017278a9e249891b0dbac70") {
+        exclude(group = "com.squareup.okhttp3", module = "okhttp")
+    }
     implementation("com.github.MetrolistGroup.innertubex:innertubex:1956379e0a4518760b667e673e5ab60460314842")
 }

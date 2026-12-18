@@ -8,6 +8,10 @@ import com.metrolist.innertubex.cipher.YouTubeCipherService
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
+import com.metrolist.innertubex.extraction.TokenProvider
+import com.metrolist.innertubex.extraction.TokenProviderCapabilities
+import com.metrolist.innertubex.extraction.PoTokenResult as InnerTubePoTokenResult
+import com.metrolist.innertubex.extraction.strategy.PoTokenProviderKind
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.models.YouTubeClient
 import io.ktor.client.HttpClient
@@ -16,6 +20,8 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
 import io.ktor.client.statement.bodyAsText
+import com.zemer.cipher.ZemerCipher
+import com.zemer.cipher.potoken.PoTokenGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -52,6 +58,7 @@ internal class MusicRepository(context: Context) {
         repository = PlayerConfigRepository.disabled(),
     )
     private val cipherService = YouTubeCipherService(httpClient, playerConfigStore)
+    private val tokenProvider = BluePoTokenRuntime.tokenProvider
     private val streamExtractor = InnerTubeExtractor(
         configParser = YtConfigParserImpl(
             httpClient = httpClient,
@@ -61,7 +68,12 @@ internal class MusicRepository(context: Context) {
         ),
         cipherService = cipherService,
         innerTube = innerTube,
+        tokenProvider = tokenProvider,
     )
+
+    init {
+        BluePoTokenRuntime.initialize(appContext)
+    }
 
     internal fun restoreSession() {
         val session = MusicSessionStore.load(appContext)
@@ -257,5 +269,44 @@ internal class MusicRepository(context: Context) {
         const val MAX_PLAYLIST_PAGES = 200
         const val MAX_SEARCH_RESULTS = 50
         val VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
+    }
+}
+
+
+/** Process-scoped because the upstream generator owns a WebView and exposes no public close API. */
+private object BluePoTokenRuntime {
+    private val initializationLock = Any()
+    @Volatile private var initialized = false
+    private val generator by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { PoTokenGenerator() }
+
+    val tokenProvider: TokenProvider = object : TokenProvider {
+        override val capabilities = TokenProviderCapabilities(
+            providers = setOf(PoTokenProviderKind.WEB_BOTGUARD),
+            usesWebView = true,
+        )
+
+        override suspend fun getPoToken(
+            videoId: String,
+            visitorData: String,
+            cookie: String?,
+        ): InnerTubePoTokenResult? = withContext(Dispatchers.IO) {
+            if (visitorData.isBlank()) return@withContext null
+            // AccountLoginActivity and the PO-token WebView share Android's CookieManager.
+            val tokens = generator.getWebClientPoToken(videoId, visitorData) ?: return@withContext null
+            InnerTubePoTokenResult(
+                playerRequestToken = tokens.playerRequestPoToken,
+                streamingDataToken = tokens.streamingDataPoToken,
+                visitorData = visitorData,
+            )
+        }
+    }
+
+    fun initialize(context: Context) {
+        if (initialized) return
+        synchronized(initializationLock) {
+            if (initialized) return
+            ZemerCipher.initialize(context.applicationContext)
+            initialized = true
+        }
     }
 }

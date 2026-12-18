@@ -13,11 +13,11 @@ Blue is an Android music player built with Kotlin and Jetpack Compose. Its YouTu
 
 ## Playback
 
-Blue uses InnerTubeX's stream extractor and QuackJS-backed player cipher handling, then sends the resolved audio URL and its required request headers to Media3 ExoPlayer. The app does not implement its own signature-cipher parser or a separate Google Sign-In / YouTube Data API account path.
+Blue uses InnerTubeX's stream extractor and QuackJS-backed player cipher handling, then sends the resolved audio URL and its required request headers to Media3 ExoPlayer. A WebView-backed BotGuard PO Token provider is injected into InnerTubeX using the GPL-3.0 `zemer-cipher` Android library. Blue does not add a separate Google Sign-In / YouTube Data API account path.
 
-InnerTubeX is an independent upstream dependency: [MetrolistGroup/innertubex](https://github.com/MetrolistGroup/innertubex). InnerTubeX is licensed under GPL-3.0; review its license and the obligations that apply when distributing Blue with this dependency. Blue does not copy Metrolist source files.
+Blue is licensed under **GPL-3.0**. Its playback stack includes the GPL-3.0 projects [MetrolistGroup/innertubex](https://github.com/MetrolistGroup/innertubex) and [ZemerTeam/zemer-cipher](https://github.com/ZemerTeam/zemer-cipher). Exact dependency revisions and notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-YouTube's web interfaces and stream availability can change. Playback availability can depend on YouTube's client requirements and session state. Sign in again when the stored session expires.
+YouTube's web interfaces and stream availability can change. Playback availability can depend on YouTube's client requirements and session state. Sign in again when the stored session expires. Blue uses the WebView session already established by account login. Blue does not store PO Token values in its own app preferences. The upstream token library has Timber diagnostic calls; production builds should not plant an unrestricted Timber logging tree.
 
 ## Build
 
