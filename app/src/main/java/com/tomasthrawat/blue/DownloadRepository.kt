@@ -65,6 +65,9 @@ object DownloadRepository {
     }
 
     @Throws(IOException::class)
+    fun resolveStreamUrl(videoId: String): String = resolveAudio(videoId).url
+
+    @Throws(IOException::class)
     private fun resolveAudio(videoId: String): ResolvedAudio {
         val clientContext = JSONObject().put(
             "client",
