@@ -829,6 +829,10 @@ private fun LibraryScreen(
     pendingDelete?.let { track ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
+            containerColor = Color.Black,
+            titleContentColor = Color.White,
+            textContentColor = Muted,
+            tonalElevation = 0.dp,
             title = { Text(if (deletingDownload) "Remove audio file?" else "Remove from Likes?") },
             text = { Text(if (deletingDownload) "This removes the file from Blue's list. The original file on your device is not deleted." else "This removes the song from your saved Likes list.") },
             confirmButton = {
