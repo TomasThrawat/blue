@@ -12,6 +12,9 @@ import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.models.YouTubeClient
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.serialization.json.Json
 import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,7 +37,15 @@ internal data class ResolvedMusicStream(
 
 internal class MusicRepository(context: Context) {
     private val appContext = context.applicationContext
-    private val httpClient = HttpClient(OkHttp)
+    private val httpClient = HttpClient(OkHttp) {
+        install(ContentNegotiation) {
+            json(Json {
+                ignoreUnknownKeys = true
+                isLenient = true
+                explicitNulls = false
+            })
+        }
+    }
     private val innerTube = InnerTube(httpClient = httpClient)
     private val playerConfigStore = RemotePlayerConfigStore(
         httpClient = httpClient,
