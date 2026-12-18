@@ -232,10 +232,10 @@ private fun BlueApp() {
         playing = false
         try {
             if (!track.localUri.isNullOrBlank()) {
-                PlayerController.playLocal(context.applicationContext, Uri.parse(track.localUri))
+                PlayerController.playLocal(context.applicationContext, Uri.parse(track.localUri), track.title, track.artist, track.thumbnailUrl)
             } else {
                 val stream = repository.resolveAudio(track.videoId)
-                PlayerController.playStream(context.applicationContext, stream.url, stream.headers)
+                PlayerController.playStream(context.applicationContext, stream.url, stream.headers, track.title, track.artist, track.thumbnailUrl)
             }
             playing = true
         } catch (error: Exception) {
@@ -256,7 +256,7 @@ private fun BlueApp() {
     }
 
     DisposableEffect(repository) {
-        onDispose { PlayerController.release(); repository.close() }
+        onDispose { repository.close() }
     }
 
     val colors = darkColorScheme(

@@ -1,9 +1,15 @@
 # Third-party notices
 
-Blue is distributed under GNU General Public License version 3.0. The complete license text is in `LICENSE`.
+## Metrolist Android PO-token implementation
 
-## GPL-3.0 components
+The following Android BotGuard / WebPage PO-token provider components are adapted from **Metrolist** by MetrolistGroup, licensed under GNU GPL version 3.0:
 
-- **InnerTubeX** — MetrolistGroup, pinned to commit `1956379e0a4518760b667e673e5ab60460314842`; source: https://github.com/MetrolistGroup/innertubex
+- `AndroidTokenProvider.kt`
+- `RemotePoTokenMinter.kt`
+- `PoTokenService.kt`
+- `BotGuardPoTokenMinter.kt`
 
-The transitive dependencies retain their own licenses and copyright notices. See their respective upstream distributions for the complete notices.
+Upstream: https://github.com/MetrolistGroup/Metrolist
+Blue adapts package names, logging and the application OkHttp client. These files remain under GPL-3.0; see the repository `LICENSE`.
+
+The account parsing and account-selection helpers `YouTubeAccountParser.kt` and `AccountSelection.kt` are also adapted from MetrolistGroup/Metrolist under GPL-3.0.

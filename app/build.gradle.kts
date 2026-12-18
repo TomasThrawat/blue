@@ -15,8 +15,8 @@ android {
         applicationId = "com.tomasthrawat.blue"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.5.0"
+        versionCode = 4
+        versionName = "0.6.0"
     }
 
     buildFeatures { compose = true }
@@ -37,8 +37,10 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-common:1.4.1")
+    implementation("androidx.media3:media3-session:1.4.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.ktor:ktor-client-okhttp:3.6.2")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("io.ktor:ktor-client-content-negotiation:3.6.2")
     implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.2")
     implementation("com.github.MetrolistGroup.innertubex:innertubex:1956379e0a4518760b667e673e5ab60460314842")

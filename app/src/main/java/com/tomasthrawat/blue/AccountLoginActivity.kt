@@ -11,6 +11,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -18,6 +22,7 @@ import org.json.JSONTokener
 class AccountLoginActivity : ComponentActivity() {
     private var webView: WebView? = null
     private var finished = false
+    private var validating = false
 
     @Suppress("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,7 +63,7 @@ class AccountLoginActivity : ComponentActivity() {
 
     private fun captureSession(view: WebView) {
         val cookie = CookieManager.getInstance().getCookie(MUSIC_ORIGIN).orEmpty()
-        if (!MusicSessionStore.hasAuthCookie(cookie)) return
+        if (finished || validating || !MusicSessionStore.hasAuthCookie(cookie)) return
         view.evaluateJavascript(SESSION_CONFIG_SCRIPT) { encoded ->
             if (finished || encoded.isNullOrBlank() || encoded == "null") return@evaluateJavascript
             val payload = runCatching {
@@ -68,11 +73,24 @@ class AccountLoginActivity : ComponentActivity() {
             val visitorData = config.optString("visitorData")
             val dataSyncId = config.optString("dataSyncId")
             val authUser = config.optString("authUser", "0")
-            if (MusicSessionStore.save(this, cookie, visitorData, dataSyncId, authUser)) {
-                finished = true
-                CookieManager.getInstance().flush()
-                setResult(Activity.RESULT_OK)
-                finish()
+            if (visitorData.isBlank() || dataSyncId == "undefined" || dataSyncId == "null") return@evaluateJavascript
+            validating = true
+            lifecycleScope.launch {
+                val saved = runCatching {
+                    withContext(Dispatchers.IO) {
+                        MusicSessionValidator.validateAndSave(this@AccountLoginActivity, cookie, visitorData, dataSyncId, authUser)
+                    }
+                }.getOrElse { error ->
+                    android.widget.Toast.makeText(this@AccountLoginActivity, error.message ?: "Account validation failed.", android.widget.Toast.LENGTH_LONG).show()
+                    false
+                }
+                validating = false
+                if (saved && !finished) {
+                    finished = true
+                    CookieManager.getInstance().flush()
+                    setResult(Activity.RESULT_OK)
+                    finish()
+                }
             }
         }
     }

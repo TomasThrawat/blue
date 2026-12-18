@@ -8,6 +8,7 @@ import com.metrolist.innertubex.cipher.YouTubeCipherService
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
+import com.tomasthrawat.blue.playback.AndroidTokenProvider
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.models.YouTubeClient
 import io.ktor.client.HttpClient
@@ -17,6 +18,9 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
 import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -51,6 +55,7 @@ internal class MusicRepository(context: Context) {
         }
     }
     private val innerTube = InnerTube(httpClient = httpClient)
+    private val tokenProvider = AndroidTokenProvider(appContext)
     private val playerConfigStore = RemotePlayerConfigStore(
         httpClient = httpClient,
         repository = PlayerConfigRepository.disabled(),
@@ -65,6 +70,7 @@ internal class MusicRepository(context: Context) {
         ),
         cipherService = cipherService,
         innerTube = innerTube,
+        tokenProvider = tokenProvider,
     )
 
     internal fun restoreSession() {
@@ -72,9 +78,10 @@ internal class MusicRepository(context: Context) {
         innerTube.replaceSession(
             cookie = session?.cookie,
             visitorData = session?.visitorData,
-            dataSyncId = session?.dataSyncId,
+            dataSyncId = session?.dataSyncId?.takeIf(String::isNotBlank),
             authUser = session?.authUser ?: "0",
-            useLoginForBrowse = false,
+            useLoginForBrowse = session != null,
+            delegatedSessionId = session?.delegatedSessionId,
         )
     }
 
@@ -188,8 +195,11 @@ internal class MusicRepository(context: Context) {
     }
 
     internal fun close() {
-        innerTube.close()
-        httpClient.close()
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+            tokenProvider.close()
+            innerTube.close()
+            httpClient.close()
+        }
     }
 
     private fun extractError(payload: String): String = runCatching {

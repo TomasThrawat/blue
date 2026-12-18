@@ -1,8 +1,10 @@
 package com.tomasthrawat.blue
 
 import android.content.Context
+import android.content.Intent
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -10,6 +12,12 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 
 object PlayerController {
     private var player: ExoPlayer? = null
+
+    internal fun sharedPlayer(context: Context): ExoPlayer = ensurePlayer(context)
+
+    private fun ensurePlaybackService(context: Context) {
+        runCatching { context.applicationContext.startService(Intent(context.applicationContext, BlueMusicService::class.java)) }
+    }
 
     private fun ensurePlayer(context: Context): ExoPlayer {
         player?.let { return it }
@@ -22,23 +30,51 @@ object PlayerController {
             .also { player = it }
     }
 
-    fun playStream(context: Context, url: String, headers: Map<String, String>) {
+    fun playStream(
+        context: Context,
+        url: String,
+        headers: Map<String, String>,
+        title: String,
+        artist: String,
+        artworkUrl: String?,
+    ) {
         require(url.startsWith("https://")) { "The audio stream URL must use HTTPS." }
+        ensurePlaybackService(context)
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(headers)
         val dataSourceFactory = DefaultDataSource.Factory(context.applicationContext, httpFactory)
-        val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
-            .createMediaSource(MediaItem.fromUri(url))
+        val mediaItem = MediaItem.Builder()
+            .setUri(url)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setArtworkUri(artworkUrl?.let(android.net.Uri::parse))
+                    .build(),
+            )
+            .build()
+        val mediaSource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
         val exo = ensurePlayer(context)
         exo.setMediaSource(mediaSource)
         exo.prepare()
         exo.playWhenReady = true
     }
 
-    fun playLocal(context: Context, uri: android.net.Uri) {
+    fun playLocal(context: Context, uri: android.net.Uri, title: String, artist: String, artworkUrl: String?) {
+        ensurePlaybackService(context)
         val exo = ensurePlayer(context)
-        exo.setMediaItem(MediaItem.fromUri(uri))
+        val item = MediaItem.Builder()
+            .setUri(uri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setArtworkUri(artworkUrl?.let(android.net.Uri::parse))
+                    .build(),
+            )
+            .build()
+        exo.setMediaItem(item)
         exo.prepare()
         exo.playWhenReady = true
     }
