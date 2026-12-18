@@ -84,15 +84,14 @@ internal object TrackDownloader {
         context: Context,
         repository: MusicRepository,
         tracks: List<MusicTrack>,
-        onProgress: (done: Int, total: Int, track: MusicTrack) -> Unit,
+        onProgress: (done: Int, total: Int, downloaded: Int, failed: Int, track: MusicTrack) -> Unit,
     ): Pair<Int, Int> = withContext(Dispatchers.IO) {
         var success = 0
         var failed = 0
         tracks.forEachIndexed { index, track ->
-            onProgress(index, tracks.size, track)
             downloadTrack(context, repository, track).onSuccess { success++ }.onFailure { failed++ }
+            onProgress(index + 1, tracks.size, success, failed, track)
         }
-        onProgress(tracks.size, tracks.size, tracks.last())
         success to failed
     }
 }

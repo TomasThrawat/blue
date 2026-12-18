@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 
 package com.tomasthrawat.blue
 
@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Pause
@@ -76,16 +77,35 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 
-private val Bg = Color(0xFF030B1D)
-private val Panel = Color(0xFF081A3B)
+private val Bg = Color.Black
+private val Panel = Color.Black
 private val Accent = Color(0xFF168BFF)
 private val AccentGlow = Color(0xFF00B7FF)
 private val Muted = Color(0xFF9BB2D8)
 
+private data class DownloadBatchProgress(
+    val completed: Int,
+    val total: Int,
+    val downloaded: Int,
+    val failed: Int,
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        request60HzWindowMode()
+        window.statusBarColor = android.graphics.Color.BLACK
+        window.navigationBarColor = android.graphics.Color.BLACK
         setContent { BlueApp() }
+    }
+
+    private fun request60HzWindowMode() {
+        val supports60Hz = windowManager.defaultDisplay.supportedModes.any {
+            kotlin.math.abs(it.refreshRate - 60f) < 0.5f
+        }
+        if (supports60Hz) {
+            window.attributes = window.attributes.apply { preferredRefreshRate = 60f }
+        }
     }
 }
 
@@ -94,6 +114,7 @@ private fun BlueApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember { MusicRepository(context.applicationContext) }
+    val playerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(0) }
     var tabHistory by remember { mutableStateOf(listOf(0)) }
     var likedTracks by remember { mutableStateOf(LocalMusicStore.load(context, LocalMusicStore.LIKES_KEY)) }
@@ -116,7 +137,7 @@ private fun BlueApp() {
     var playerPositionMs by remember { mutableStateOf(0L) }
     var playerDurationMs by remember { mutableStateOf(0L) }
     var downloadingTrackId by remember { mutableStateOf<String?>(null) }
-    var likesDownloadProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var likesDownloadProgress by remember { mutableStateOf<DownloadBatchProgress?>(null) }
     var pendingDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val currentTrack = currentQueue.getOrNull(currentIndex)
 
@@ -245,9 +266,9 @@ private fun BlueApp() {
         if (likedTracks.isEmpty() || likesDownloadProgress != null) return
         requestDownloadFolderThen {
             scope.launch {
-                likesDownloadProgress = 0 to likedTracks.size
-                val (success, failed) = TrackDownloader.downloadAll(context, repository, likedTracks) { done, total, _ ->
-                    likesDownloadProgress = done to total
+                likesDownloadProgress = DownloadBatchProgress(0, likedTracks.size, 0, 0)
+                val (success, failed) = TrackDownloader.downloadAll(context, repository, likedTracks) { done, total, downloaded, failures, _ ->
+                    likesDownloadProgress = DownloadBatchProgress(done, total, downloaded, failures)
                 }
                 likesDownloadProgress = null
                 Toast.makeText(
@@ -326,24 +347,129 @@ private fun BlueApp() {
 
     val colors = darkColorScheme(
         primary = Accent, onPrimary = Color.White, secondary = AccentGlow,
-        background = Bg, onBackground = Color.White, surface = Panel,
-        onSurface = Color.White, surfaceVariant = Color(0xFF0B2048), onSurfaceVariant = Muted,
+        background = Bg, onBackground = Color.White, surface = Bg,
+        onSurface = Color.White, surfaceVariant = Color(0xFF101010), onSurfaceVariant = Muted,
     )
 
     MaterialTheme(colorScheme = colors) {
-        BackHandler(enabled = expandedPlayer || (selectedTab == 2 && librarySection != 0) || tabHistory.size > 1) {
+        BackHandler(enabled = !expandedPlayer && ((selectedTab == 2 && librarySection != 0) || tabHistory.size > 1)) {
             when {
-                expandedPlayer -> expandedPlayer = false
                 selectedTab == 2 && librarySection != 0 -> librarySection = 0
                 tabHistory.size > 1 -> { tabHistory = tabHistory.dropLast(1); selectedTab = tabHistory.last() }
             }
         }
-        AnimatedContent(
-            targetState = expandedPlayer && currentTrack != null,
-            label = "player-screen-transition",
-            transitionSpec = { (slideInVertically { it / 5 } + fadeIn()) togetherWith (slideOutVertically { -it / 10 } + fadeOut()) },
-        ) { showPlayer ->
-            if (showPlayer && currentTrack != null) {
+        Scaffold(
+            containerColor = Bg,
+            bottomBar = {
+                Column {
+                    AnimatedContent(
+                        targetState = currentTrack,
+                        label = "mini-player-visibility",
+                        transitionSpec = {
+                            (slideInVertically { it / 3 } + fadeIn()) togetherWith
+                                (slideOutVertically { it / 3 } + fadeOut())
+                        },
+                    ) { miniTrack ->
+                        if (miniTrack != null) {
+                            MiniPlayer(
+                                track = miniTrack,
+                                playing = playing,
+                                liked = likedTracks.any { it.videoId == miniTrack.videoId },
+                                open = { expandedPlayer = true },
+                                toggle = ::togglePlayback,
+                                next = ::nextTrack,
+                                toggleLike = { toggleLike(miniTrack) },
+                            )
+                        } else {
+                            Spacer(Modifier.height(0.dp))
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp)
+                            .clip(RoundedCornerShape(28.dp)).background(Panel).padding(horizontal = 7.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceAround,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic, Icons.Default.AccountCircle)
+                        val names = listOf("Home", "Search", "Library", "Account")
+                        icons.forEachIndexed { index, icon ->
+                            Column(
+                                Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).clickable {
+                                    if (selectedTab != index) { selectedTab = index; tabHistory = tabHistory + index }
+                                }.padding(vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(icon, names[index], tint = if (selectedTab == index) AccentGlow else Muted, modifier = Modifier.size(24.dp))
+                                if (selectedTab == index) Spacer(Modifier.padding(top = 4.dp).width(22.dp).height(3.dp).clip(CircleShape).background(AccentGlow))
+                            }
+                        }
+                    }
+                }
+            },
+        ) { padding ->
+            AnimatedContent(
+                targetState = selectedTab,
+                label = "main-tab-transition",
+                transitionSpec = {
+                    (slideInVertically { it / 12 } + fadeIn()) togetherWith
+                        (slideOutVertically { -it / 12 } + fadeOut())
+                },
+            ) { tab ->
+                when (tab) {
+                    0 -> HomeScreen(
+                        modifier = Modifier.padding(padding), shelves = homeShelves,
+                        likedIds = likedTracks.mapTo(hashSetOf()) { it.videoId },
+                        loading = homeLoading, refreshing = homeRefreshing, error = homeError,
+                        hasMore = !homeContinuation.isNullOrBlank(),
+                        onRefresh = { loadHomeMusic(refresh = true) },
+                        onLoadMore = { loadHomeMusic() },
+                        onPlay = { shelf, track -> playQueue(shelf.tracks, track) },
+                        onToggleLike = ::toggleLike,
+                    )
+                    1 -> SearchScreen(
+                        modifier = Modifier.padding(padding), repository = repository,
+                        likedIds = likedTracks.mapTo(hashSetOf()) { it.videoId },
+                        onToggleLike = ::toggleLike,
+                        onPlay = { track -> playQueue(listOf(track), track) },
+                    )
+                    2 -> LibraryScreen(
+                        modifier = Modifier.padding(padding), section = librarySection,
+                        likes = likedTracks, downloads = downloadedTracks,
+                        likesDownloadProgress = likesDownloadProgress,
+                        onOpenLikes = { librarySection = 1 },
+                        onOpenDownloads = { librarySection = 2 },
+                        onBack = { librarySection = 0 },
+                        onImportAudio = { audioPicker.launch(arrayOf("audio/*")) },
+                        onDownloadAllLikes = ::downloadAllLikes,
+                        onPlayLikes = { track -> playQueue(likedTracks, track) },
+                        onPlayDownloads = { track -> playQueue(downloadedTracks, track) },
+                        onRemoveLike = { track -> likedTracks = LocalMusicStore.remove(context, LocalMusicStore.LIKES_KEY, track) },
+                        onRemoveDownload = { track ->
+                            try {
+                                context.contentResolver.releasePersistableUriPermission(Uri.parse(track.localUri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            } catch (_: Exception) {}
+                            downloadedTracks = LocalMusicStore.remove(context, LocalMusicStore.DOWNLOADS_KEY, track)
+                        },
+                    )
+                    else -> AccountScreen(
+                        modifier = Modifier.padding(padding), connected = accountConnected,
+                        loading = libraryLoading, status = accountStatus,
+                        onRefresh = ::loadLikedMusic,
+                        onConnect = { loginLauncher.launch(Intent(context, AccountLoginActivity::class.java)) },
+                    )
+                }
+            }
+        }
+        if (expandedPlayer && currentTrack != null) {
+            ModalBottomSheet(
+                onDismissRequest = { expandedPlayer = false },
+                sheetState = playerSheetState,
+                containerColor = Color.Black,
+                contentColor = Color.White,
+                scrimColor = Color.Black.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                dragHandle = { BottomSheetDefaults.DragHandle() },
+            ) {
                 PlayerScreen(
                     track = currentTrack,
                     playing = playing,
@@ -353,99 +479,18 @@ private fun BlueApp() {
                     durationMs = playerDurationMs,
                     liked = likedTracks.any { it.videoId == currentTrack.videoId },
                     downloading = downloadingTrackId == currentTrack.videoId,
-                    close = { expandedPlayer = false },
+                    close = { scope.launch { playerSheetState.hide(); expandedPlayer = false } },
                     toggle = ::togglePlayback,
                     previous = ::previousTrack,
                     next = ::nextTrack,
                     toggleLike = { toggleLike(currentTrack) },
                     onDownload = { downloadTrack(currentTrack) },
                     onSeek = { position -> PlayerController.seekTo(position); playerPositionMs = position },
+                    modifier = Modifier.fillMaxWidth().fillMaxHeight(),
                 )
-            } else {
-                Scaffold(
-                    containerColor = Bg,
-                    bottomBar = {
-                        Column {
-                            if (currentTrack != null) {
-                                MiniPlayer(
-                                    track = currentTrack,
-                                    playing = playing,
-                                    liked = likedTracks.any { it.videoId == currentTrack.videoId },
-                                    open = { expandedPlayer = true },
-                                    toggle = ::togglePlayback,
-                                    next = ::nextTrack,
-                                    toggleLike = { toggleLike(currentTrack) },
-                                )
-                            }
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp)
-                                    .clip(RoundedCornerShape(28.dp)).background(Panel).padding(horizontal = 7.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceAround,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic, Icons.Default.AccountCircle)
-                                val names = listOf("Home", "Search", "Library", "Account")
-                                icons.forEachIndexed { index, icon ->
-                                    Column(
-                                        Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).clickable {
-                                            if (selectedTab != index) { selectedTab = index; tabHistory = tabHistory + index }
-                                        }.padding(vertical = 7.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        Icon(icon, names[index], tint = if (selectedTab == index) AccentGlow else Muted, modifier = Modifier.size(24.dp))
-                                        if (selectedTab == index) Spacer(Modifier.padding(top = 4.dp).width(22.dp).height(3.dp).clip(CircleShape).background(AccentGlow))
-                                    }
-                                }
-                            }
-                        }
-                    },
-                ) { padding ->
-                    when (selectedTab) {
-                        0 -> HomeScreen(
-                            modifier = Modifier.padding(padding), shelves = homeShelves,
-                            likedIds = likedTracks.mapTo(hashSetOf()) { it.videoId },
-                            loading = homeLoading, refreshing = homeRefreshing, error = homeError,
-                            hasMore = !homeContinuation.isNullOrBlank(),
-                            onRefresh = { loadHomeMusic(refresh = true) },
-                            onLoadMore = { loadHomeMusic() },
-                            onPlay = { shelf, track -> playQueue(shelf.tracks, track) },
-                            onToggleLike = ::toggleLike,
-                        )
-                        1 -> SearchScreen(
-                            modifier = Modifier.padding(padding), repository = repository,
-                            likedIds = likedTracks.mapTo(hashSetOf()) { it.videoId },
-                            onToggleLike = ::toggleLike,
-                            onPlay = { track -> playQueue(listOf(track), track) },
-                        )
-                        2 -> LibraryScreen(
-                            modifier = Modifier.padding(padding), section = librarySection,
-                            likes = likedTracks, downloads = downloadedTracks,
-                            likesDownloadProgress = likesDownloadProgress,
-                            onOpenLikes = { librarySection = 1 },
-                            onOpenDownloads = { librarySection = 2 },
-                            onBack = { librarySection = 0 },
-                            onImportAudio = { audioPicker.launch(arrayOf("audio/*")) },
-                            onDownloadAllLikes = ::downloadAllLikes,
-                            onPlayLikes = { track -> playQueue(likedTracks, track) },
-                            onPlayDownloads = { track -> playQueue(downloadedTracks, track) },
-                            onRemoveLike = { track -> likedTracks = LocalMusicStore.remove(context, LocalMusicStore.LIKES_KEY, track) },
-                            onRemoveDownload = { track ->
-                                try {
-                                    context.contentResolver.releasePersistableUriPermission(Uri.parse(track.localUri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                } catch (_: Exception) {}
-                                downloadedTracks = LocalMusicStore.remove(context, LocalMusicStore.DOWNLOADS_KEY, track)
-                            },
-                        )
-                        else -> AccountScreen(
-                            modifier = Modifier.padding(padding), connected = accountConnected,
-                            loading = libraryLoading, status = accountStatus,
-                            onRefresh = ::loadLikedMusic,
-                            onConnect = { loginLauncher.launch(Intent(context, AccountLoginActivity::class.java)) },
-                        )
-                    }
-                }
             }
         }
+
     }
 }
 
@@ -537,7 +582,7 @@ private fun MusicCard(track: MusicTrack, liked: Boolean, onClick: () -> Unit, on
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             Artwork(track, Modifier.fillMaxSize())
             Box(Modifier.matchParentSize().clip(RoundedCornerShape(13.dp)).clickable(onClick = onClick))
-            IconButton(onClick = onToggleLike, modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(34.dp).background(Color(0x99030B1D), CircleShape)) {
+            IconButton(onClick = onToggleLike, modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(34.dp).background(Color(0x99000000), CircleShape)) {
                 Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like ${track.title}", tint = if (liked) Color(0xFFFF5C8A) else Color.White, modifier = Modifier.size(19.dp))
             }
         }
@@ -602,7 +647,7 @@ private fun LibraryScreen(
     section: Int,
     likes: List<MusicTrack>,
     downloads: List<MusicTrack>,
-    likesDownloadProgress: Pair<Int, Int>?,
+    likesDownloadProgress: DownloadBatchProgress?,
     onOpenLikes: () -> Unit,
     onOpenDownloads: () -> Unit,
     onBack: () -> Unit,
@@ -643,12 +688,22 @@ private fun LibraryScreen(
                 Button(onClick = onDownloadAllLikes, enabled = progress == null, modifier = Modifier.fillMaxWidth()) {
                     if (progress != null) {
                         CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                        Spacer(Modifier.width(8.dp)); Text("Downloading \u2026 \${progress.first}/\${progress.second}")
+                        Spacer(Modifier.width(8.dp)); Text("Completed ${progress.completed} of ${progress.total} songs")
                     } else {
                         Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Download all liked songs")
                     }
                 }
-                Text("Saves every liked song to your chosen folder in one go.", color = Muted, fontSize = 11.sp)
+                if (progress != null) {
+                    LinearProgressIndicator(
+                        progress = progress.completed.toFloat() / progress.total.coerceAtLeast(1).toFloat(),
+                        modifier = Modifier.fillMaxWidth().padding(top = 7.dp),
+                        color = AccentGlow,
+                        trackColor = Color(0xFF292929),
+                    )
+                    Text("${progress.downloaded} downloaded · ${progress.failed} failed", color = Muted, fontSize = 11.sp)
+                } else {
+                    Text("Saves every liked song to your chosen folder in one go.", color = Muted, fontSize = 11.sp)
+                }
             }
             val tracks = if (section == 1) likes else downloads
             if (tracks.isEmpty()) {
@@ -677,7 +732,7 @@ private fun LibraryScreen(
 
 @Composable
 private fun LibraryCard(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
-    Column(modifier.clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xFF123D83), Panel))).clickable(onClick = onClick).padding(16.dp)) {
+    Column(modifier.clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xFF111111), Color.Black))).clickable(onClick = onClick).padding(16.dp)) {
         Icon(icon, null, tint = if (title == "Likes") Color(0xFFFF5C8A) else AccentGlow, modifier = Modifier.size(29.dp))
         Spacer(Modifier.height(20.dp))
         Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -716,7 +771,7 @@ private fun AccountScreen(modifier: Modifier, connected: Boolean, loading: Boole
 private fun PlayerScreen(
     track: MusicTrack, playing: Boolean, loading: Boolean, error: String?, positionMs: Long, durationMs: Long,
     liked: Boolean, downloading: Boolean, close: () -> Unit, toggle: () -> Unit, previous: () -> Unit, next: () -> Unit,
-    toggleLike: () -> Unit, onDownload: () -> Unit, onSeek: (Long) -> Unit,
+    toggleLike: () -> Unit, onDownload: () -> Unit, onSeek: (Long) -> Unit, modifier: Modifier = Modifier,
 ) {
     var sliderPosition by remember(track.videoId, durationMs) { mutableFloatStateOf(0f) }
     var isDraggingSlider by remember(track.videoId, durationMs) { mutableStateOf(false) }
@@ -725,14 +780,20 @@ private fun PlayerScreen(
         (sliderPosition.coerceIn(0f, 1f) * durationMs).toLong().coerceIn(0L, durationMs)
     } else positionMs.coerceAtLeast(0L)
 
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF082B68), Bg, Bg))).padding(horizontal = 23.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier.fillMaxSize().background(Color.Black).padding(horizontal = 23.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close player", tint = Color.White) }
+            IconButton(onClick = close) { Icon(Icons.Default.KeyboardArrowDown, "Collapse player", tint = Color.White, modifier = Modifier.size(30.dp)) }
             Spacer(Modifier.weight(1f)); Text("NOW PLAYING", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp); Spacer(Modifier.weight(1f)); Spacer(Modifier.width(40.dp))
         }
         Spacer(Modifier.height(14.dp))
-        Artwork(track, Modifier.fillMaxWidth().aspectRatio(1f), large = true)
+        AnimatedContent(
+            targetState = track,
+            label = "player-artwork-transition",
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+        ) { animatedTrack ->
+            Artwork(animatedTrack, Modifier.fillMaxWidth().aspectRatio(1f), large = true)
+        }
         Spacer(Modifier.height(20.dp))
         Text(track.title, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(track.artist, color = Muted, fontSize = 14.sp, maxLines = 1)
@@ -764,7 +825,7 @@ private fun PlayerScreen(
                 isDraggingSlider = false
             },
             enabled = hasDuration,
-            colors = SliderDefaults.colors(thumbColor = AccentGlow, activeTrackColor = Accent, inactiveTrackColor = Color(0xFF344B70)),
+            colors = SliderDefaults.colors(thumbColor = AccentGlow, activeTrackColor = Accent, inactiveTrackColor = Color(0xFF2A2A2A)),
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(formatDuration(displayedPositionMs), color = Muted, fontSize = 11.sp)
@@ -812,7 +873,7 @@ private fun Artwork(track: MusicTrack, modifier: Modifier = Modifier, large: Boo
 
 @Composable
 private fun MiniPlayer(track: MusicTrack, playing: Boolean, liked: Boolean, open: () -> Unit, toggle: () -> Unit, next: () -> Unit, toggleLike: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFF0A2048)).padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFF101010)).padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(onClick = open), verticalAlignment = Alignment.CenterVertically) {
             Artwork(track, Modifier.size(42.dp))
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
