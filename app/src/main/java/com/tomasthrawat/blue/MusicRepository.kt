@@ -178,11 +178,24 @@ internal class MusicRepository(context: Context) {
 
     internal suspend fun resolveAudio(videoId: String): ResolvedMusicStream {
         if (!VIDEO_ID.matches(videoId)) throw IOException("Invalid video ID.")
+        // YouTube now routes many clients through SABR (server-driven adaptive streaming), which
+        // this app's simple ExoPlayer + HTTP data source setup cannot consume: the extractor
+        // signals it with a non-HTTP "sabr://<videoId>" placeholder instead of a real media URL.
+        // Disabling SABR here keeps the extractor on clients that still hand back a direct,
+        // playable HTTPS URL (progressive or the classic cipher-decoded adaptive audio stream).
+        val hints = ContentHints(wantVideo = false).withStreamCapabilities(
+            allowHls = true,
+            allowSabr = false,
+            allowProgressive = true,
+        )
         val stream = streamExtractor.extract(
             videoId = videoId,
-            hints = ContentHints(wantVideo = false),
+            hints = hints,
             audioQuality = AudioQuality.HIGH,
         ) ?: throw IOException("No playable audio stream was returned for this song.")
+        if (!stream.audioUrl.startsWith("https://")) {
+            throw IOException("YouTube only offered a non-playable stream for this song. Try again later.")
+        }
         return ResolvedMusicStream(stream.audioUrl, stream.headers)
     }
 
