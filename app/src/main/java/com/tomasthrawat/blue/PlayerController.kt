@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -48,6 +49,7 @@ object PlayerController {
         val dataSourceFactory = DefaultDataSource.Factory(context.applicationContext, httpFactory)
         val mediaItem = MediaItem.Builder()
             .setUri(url)
+            .apply { streamMimeType(url)?.let(::setMimeType) }
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(title)
@@ -93,7 +95,22 @@ object PlayerController {
         ?.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
 
     fun seekTo(ms: Long) {
-        player?.seekTo(ms.coerceAtLeast(0L))
+        val exo = player ?: return
+        val duration = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+        val requested = ms.coerceAtLeast(0L)
+        val target = duration?.let { requested.coerceAtMost(it) } ?: requested
+        exo.seekTo(exo.currentMediaItemIndex, target)
+    }
+
+    private fun streamMimeType(url: String): String? {
+        val uri = android.net.Uri.parse(url)
+        val declared = uri.getQueryParameter("mime")?.substringBefore(';')?.lowercase()
+        return when {
+            declared?.contains("mpegurl") == true -> MimeTypes.APPLICATION_M3U8
+            declared?.startsWith("audio/") == true -> declared
+            uri.lastPathSegment?.endsWith(".m3u8", ignoreCase = true) == true -> MimeTypes.APPLICATION_M3U8
+            else -> null
+        }
     }
 
     fun stop() {

@@ -2,9 +2,12 @@
 
 package com.tomasthrawat.blue
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -71,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
@@ -90,6 +94,12 @@ private data class DownloadBatchProgress(
     val total: Int,
     val downloaded: Int,
     val failed: Int,
+    val currentTrack: String? = null,
+    val currentTrackNumber: Int = 0,
+    val currentTrackBytes: Long = 0L,
+    val currentTrackTotalBytes: Long? = null,
+    val remainingMillis: Long? = null,
+    val status: String = "",
 )
 
 class MainActivity : ComponentActivity() {
@@ -140,7 +150,10 @@ private fun BlueApp() {
     var playerDurationMs by remember { mutableStateOf(0L) }
     var downloadingTrackId by remember { mutableStateOf<String?>(null) }
     var likesDownloadProgress by remember { mutableStateOf<DownloadBatchProgress?>(null) }
-    var pendingDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var downloadLocationRevision by remember { mutableIntStateOf(0) }
+    val downloadLocationLabel = remember(downloadLocationRevision) { TrackDownloader.downloadFolderLabel(context) }
+    val hasCustomDownloadLocation = remember(downloadLocationRevision) { TrackDownloader.hasCustomFolder(context) }
+    var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val currentTrack = currentQueue.getOrNull(currentIndex)
 
     fun toggleLike(track: MusicTrack) {
@@ -209,6 +222,23 @@ private fun BlueApp() {
         } else accountStatus = "Sign-in was cancelled."
     }
 
+    val notificationsPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        val action = pendingNotificationAction
+        pendingNotificationAction = null
+        action?.invoke()
+    }
+
+    fun runWithNotificationPermission(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingNotificationAction = action
+            notificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            action()
+        }
+    }
+
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val imported = uris.mapNotNull { uri ->
             try {
@@ -225,23 +255,23 @@ private fun BlueApp() {
     }
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        val action = pendingDownloadAction
-        pendingDownloadAction = null
         if (uri != null) {
             TrackDownloader.saveFolderUri(context, uri)
-            action?.invoke()
+            downloadLocationRevision++
+            Toast.makeText(context, "Download folder updated.", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(context, "No folder was chosen.", Toast.LENGTH_SHORT).show()
         }
     }
 
-    fun requestDownloadFolderThen(action: () -> Unit) {
-        if (TrackDownloader.hasUsableFolder(context)) {
-            action()
-        } else {
-            pendingDownloadAction = action
-            folderPicker.launch(null)
-        }
+    fun chooseDownloadFolder() {
+        folderPicker.launch(null)
+    }
+
+    fun useDefaultDownloadFolder() {
+        TrackDownloader.clearFolderUri(context)
+        downloadLocationRevision++
+        Toast.makeText(context, "Using Blue's internal downloads folder.", Toast.LENGTH_SHORT).show()
     }
 
     fun downloadTrack(track: MusicTrack) {
@@ -249,15 +279,31 @@ private fun BlueApp() {
             Toast.makeText(context, "This file is already on your device.", Toast.LENGTH_SHORT).show()
             return
         }
-        if (downloadingTrackId == track.videoId) return
-        requestDownloadFolderThen {
+        if (downloadingTrackId != null || likesDownloadProgress != null) return
+        runWithNotificationPermission {
             downloadingTrackId = track.videoId
+            DownloadNotificationController.start(context, 1)
             scope.launch {
-                val result = TrackDownloader.downloadTrack(context, repository, track)
-                downloadingTrackId = null
+                val result = try {
+                    TrackDownloader.downloadTrack(context, repository, track) { progress ->
+                        DownloadNotificationController.update(context, progress)
+                    }
+                } finally {
+                    DownloadNotificationController.finish(context)
+                    downloadingTrackId = null
+                }
                 Toast.makeText(
                     context,
-                    result.fold({ "Saved \"${track.title}\"" }, { it.message ?: "Download failed." }),
+                    result.fold(
+                        { savedUri ->
+                            downloadedTracks = LocalMusicStore.addLocalAudio(
+                                context,
+                                listOf(track.copy(localUri = savedUri)),
+                            )
+                            "Saved \"${track.title}\""
+                        },
+                        { it.message ?: "Download failed." },
+                    ),
                     Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -265,17 +311,43 @@ private fun BlueApp() {
     }
 
     fun downloadAllLikes() {
-        if (likedTracks.isEmpty() || likesDownloadProgress != null) return
-        requestDownloadFolderThen {
+        val tracksToDownload = likedTracks
+        if (tracksToDownload.isEmpty() || likesDownloadProgress != null || downloadingTrackId != null) return
+        runWithNotificationPermission {
             scope.launch {
-                likesDownloadProgress = DownloadBatchProgress(0, likedTracks.size, 0, 0)
-                val (success, failed) = TrackDownloader.downloadAll(context, repository, likedTracks) { done, total, downloaded, failures, _ ->
-                    likesDownloadProgress = DownloadBatchProgress(done, total, downloaded, failures)
+                likesDownloadProgress = DownloadBatchProgress(0, tracksToDownload.size, 0, 0)
+                DownloadNotificationController.start(context, tracksToDownload.size)
+                val (success, failed) = try {
+                    TrackDownloader.downloadAll(context, repository, tracksToDownload) { progress ->
+                        DownloadNotificationController.update(context, progress)
+                        scope.launch {
+                            if (progress.status == "Completed" && !progress.savedUri.isNullOrBlank()) {
+                                downloadedTracks = LocalMusicStore.addLocalAudio(
+                                    context,
+                                    listOf(progress.track.copy(localUri = progress.savedUri)),
+                                )
+                            }
+                            likesDownloadProgress = DownloadBatchProgress(
+                                completed = progress.completedTracks + progress.failedTracks,
+                                total = progress.totalTracks,
+                                downloaded = progress.completedTracks,
+                                failed = progress.failedTracks,
+                                currentTrack = progress.track.title,
+                                currentTrackNumber = progress.trackNumber,
+                                currentTrackBytes = progress.downloadedBytes,
+                                currentTrackTotalBytes = progress.totalBytes,
+                                remainingMillis = progress.remainingMillis,
+                                status = progress.status,
+                            )
+                        }
+                    }
+                } finally {
+                    DownloadNotificationController.finish(context)
                 }
                 likesDownloadProgress = null
                 Toast.makeText(
                     context,
-                    "Downloaded $success song${if (success == 1) "" else "s"}" + if (failed > 0) " \u00b7 $failed failed" else "",
+                    "Downloaded $success song${if (success == 1) "" else "s"}" + if (failed > 0) " · $failed failed" else "",
                     Toast.LENGTH_LONG,
                 ).show()
             }
@@ -351,7 +423,7 @@ private fun BlueApp() {
     val colors = darkColorScheme(
         primary = Accent, onPrimary = Color.White, secondary = AccentGlow,
         background = Bg, onBackground = Color.White, surface = Bg,
-        onSurface = Color.White, surfaceVariant = Color(0xFF101010), onSurfaceVariant = Muted,
+        onSurface = Color.White, surfaceVariant = Color.Black, onSurfaceVariant = Muted,
     )
 
     MaterialTheme(colorScheme = colors) {
@@ -439,6 +511,10 @@ private fun BlueApp() {
                         modifier = Modifier.padding(padding), section = librarySection,
                         likes = likedTracks, downloads = downloadedTracks,
                         likesDownloadProgress = likesDownloadProgress,
+                        downloadLocationLabel = downloadLocationLabel,
+                        hasCustomDownloadLocation = hasCustomDownloadLocation,
+                        onChooseDownloadLocation = ::chooseDownloadFolder,
+                        onUseDefaultDownloadLocation = ::useDefaultDownloadFolder,
                         onOpenLikes = { librarySection = 1 },
                         onOpenDownloads = { librarySection = 2 },
                         onBack = { librarySection = 0 },
@@ -629,7 +705,7 @@ private fun SearchScreen(
             shape = RoundedCornerShape(18.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { search() }),
             trailingIcon = { IconButton(onClick = ::search, enabled = query.isNotBlank() && !searching) { Icon(Icons.Default.Search, "Search", tint = AccentGlow) } },
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF24406C), focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = AccentGlow),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF24406C), focusedContainerColor = Color.Black, unfocusedContainerColor = Color.Black, disabledContainerColor = Color.Black, focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = AccentGlow),
         )
         Spacer(Modifier.height(14.dp))
         when {
@@ -651,6 +727,10 @@ private fun LibraryScreen(
     likes: List<MusicTrack>,
     downloads: List<MusicTrack>,
     likesDownloadProgress: DownloadBatchProgress?,
+    downloadLocationLabel: String,
+    hasCustomDownloadLocation: Boolean,
+    onChooseDownloadLocation: () -> Unit,
+    onUseDefaultDownloadLocation: () -> Unit,
     onOpenLikes: () -> Unit,
     onOpenDownloads: () -> Unit,
     onBack: () -> Unit,
@@ -673,6 +753,23 @@ private fun LibraryScreen(
                 LibraryCard("Likes", "${likes.size} songs", Icons.Default.Favorite, Modifier.weight(1f), onOpenLikes)
                 LibraryCard("Downloaded", "${downloads.size} files", Icons.Default.Download, Modifier.weight(1f), onOpenDownloads)
             }
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Download location", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(downloadLocationLabel, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (hasCustomDownloadLocation) "Custom folder" else "MetroList-style internal storage",
+                        color = Muted,
+                        fontSize = 10.sp,
+                    )
+                }
+                TextButton(onClick = onChooseDownloadLocation) { Text("Change") }
+                if (hasCustomDownloadLocation) TextButton(onClick = onUseDefaultDownloadLocation) { Text("Default") }
+            }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
@@ -691,7 +788,7 @@ private fun LibraryScreen(
                 Button(onClick = onDownloadAllLikes, enabled = progress == null, modifier = Modifier.fillMaxWidth()) {
                     if (progress != null) {
                         CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                        Spacer(Modifier.width(8.dp)); Text("Completed ${progress.completed} of ${progress.total} songs")
+                        Spacer(Modifier.width(8.dp)); Text("Processed ${progress.completed} of ${progress.total} songs")
                     } else {
                         Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Download all liked songs")
                     }
@@ -704,6 +801,15 @@ private fun LibraryScreen(
                         trackColor = Color(0xFF292929),
                     )
                     Text("${progress.downloaded} downloaded · ${progress.failed} failed", color = Muted, fontSize = 11.sp)
+                    progress.currentTrack?.let { current ->
+                        Text(
+                            "${progress.currentTrackNumber}/${progress.total} · $current · ${progress.status}",
+                            color = Muted,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 } else {
                     Text("Saves every liked song to your chosen folder in one go.", color = Muted, fontSize = 11.sp)
                 }
@@ -735,7 +841,7 @@ private fun LibraryScreen(
 
 @Composable
 private fun LibraryCard(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
-    Column(modifier.clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xFF111111), Color.Black))).clickable(onClick = onClick).padding(16.dp)) {
+    Column(modifier.clip(RoundedCornerShape(20.dp)).background(Color.Black).clickable(onClick = onClick).padding(16.dp)) {
         Icon(icon, null, tint = if (title == "Likes") Color(0xFFFF5C8A) else AccentGlow, modifier = Modifier.size(29.dp))
         Spacer(Modifier.height(20.dp))
         Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -799,6 +905,13 @@ private fun PlayerScreen(
         else -> positionMs
     }.coerceIn(0L, effectiveDurationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
 
+    fun commitSeek(targetMs: Long) {
+        if (!hasDuration) return
+        val target = targetMs.coerceIn(0L, effectiveDurationMs)
+        pendingSeekMs = target
+        onSeek(target)
+    }
+
     Column(modifier.fillMaxSize().background(Color.Black).padding(horizontal = 23.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -839,16 +952,23 @@ private fun PlayerScreen(
             onValueChangeFinished = {
                 if (isDraggingSlider && hasDuration) {
                     val targetMs = (sliderPosition.coerceIn(0f, 1f) * effectiveDurationMs).toLong().coerceIn(0L, effectiveDurationMs)
-                    pendingSeekMs = targetMs
-                    onSeek(targetMs)
+                    commitSeek(targetMs)
                 }
                 isDraggingSlider = false
             },
             enabled = hasDuration,
             colors = SliderDefaults.colors(thumbColor = AccentGlow, activeTrackColor = Accent, inactiveTrackColor = Color(0xFF2A2A2A)),
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(formatDuration(displayedPositionMs), color = Muted, fontSize = 11.sp)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { commitSeek(displayedPositionMs - 10_000L) }, enabled = hasDuration) {
+                Text("−10s", color = if (hasDuration) AccentGlow else Muted)
+            }
+            TextButton(onClick = { commitSeek(displayedPositionMs + 10_000L) }, enabled = hasDuration) {
+                Text("+10s", color = if (hasDuration) AccentGlow else Muted)
+            }
+            Spacer(Modifier.weight(1f))
             Text(if (hasDuration) formatDuration(effectiveDurationMs) else track.duration.ifBlank { "—" }, color = Muted, fontSize = 11.sp)
         }
         Spacer(Modifier.height(8.dp))
@@ -893,7 +1013,7 @@ private fun Artwork(track: MusicTrack, modifier: Modifier = Modifier, large: Boo
 
 @Composable
 private fun MiniPlayer(track: MusicTrack, playing: Boolean, liked: Boolean, open: () -> Unit, toggle: () -> Unit, next: () -> Unit, toggleLike: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFF101010)).padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp).clip(RoundedCornerShape(18.dp)).background(Color.Black).padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(onClick = open), verticalAlignment = Alignment.CenterVertically) {
             Artwork(track, Modifier.size(42.dp))
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
