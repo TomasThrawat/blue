@@ -1,7 +1,9 @@
 package com.tomasthrawat.blue
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.net.Uri
 import android.os.Bundle
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
@@ -211,6 +214,57 @@ private fun BlueApp() {
         else musicLoginLauncher.launch(Intent(context, YouTubeMusicLoginActivity::class.java))
     }
 
+    var downloadingAll by remember { mutableStateOf(false) }
+    var downloadStatus by remember { mutableStateOf("") }
+
+    val runDownloadAll: () -> Unit = downloadAll@{
+        val tracks = remoteLikes
+        if (tracks.isNullOrEmpty()) {
+            downloadStatus = "Connect YouTube Music and load your liked songs first."
+            return@downloadAll
+        }
+        if (downloadingAll) return@downloadAll
+        downloadingAll = true
+        scope.launch {
+            var done = 0
+            var failed = 0
+            val total = tracks.size
+            for (track in tracks) {
+                downloadStatus = "Downloading ${done + failed + 1}/$total · ${track.title}"
+                val videoId = track.videoId
+                if (videoId == null) { failed++; continue }
+                try {
+                    withContext(Dispatchers.IO) {
+                        DownloadRepository.downloadSong(context.applicationContext, videoId, track.title, track.artist)
+                    }
+                    done++
+                } catch (error: Exception) {
+                    failed++
+                }
+            }
+            downloadingAll = false
+            downloadStatus = if (failed == 0) "Downloaded all $done songs to Music/Blue."
+                else "Downloaded $done of $total songs ($failed couldn't be saved)."
+        }
+    }
+
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) runDownloadAll() else downloadStatus = "Storage permission is needed to save songs."
+    }
+
+    val downloadAll: () -> Unit = {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED
+        ) {
+            storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            runDownloadAll()
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (YouTubeMusicSession.isLoggedIn(context)) loadMusicLikes()
     }
@@ -313,6 +367,9 @@ private fun BlueApp() {
                         onOpenOfficial = {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/playlist?list=LM")))
                         },
+                        downloadingAll = downloadingAll,
+                        downloadStatus = downloadStatus,
+                        onDownloadAll = downloadAll,
                         onDisconnect = {
                             YouTubeMusicSession.clear(context)
                             remoteLikes = null
@@ -496,6 +553,9 @@ private fun LibraryScreen(
     onLike: (String) -> Unit,
     onPlayAll: () -> Unit,
     onOpenOfficial: () -> Unit,
+    downloadingAll: Boolean,
+    downloadStatus: String,
+    onDownloadAll: () -> Unit,
     onDisconnect: () -> Unit
 ) {
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -515,11 +575,27 @@ private fun LibraryScreen(
             Icon(Icons.Default.PlayArrow, null, tint = Color.White)
         }
         Spacer(Modifier.height(12.dp))
+        FilledTonalButton(
+            onClick = onDownloadAll,
+            enabled = !downloadingAll && likedTracks.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFF13B8FF), contentColor = Color(0xFF00152F))
+        ) {
+            if (downloadingAll) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color(0xFF00152F))
+            else Icon(Icons.Default.Download, null)
+            Spacer(Modifier.width(6.dp))
+            Text(if (downloadingAll) "Downloading…" else "Download all liked songs", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        if (downloadStatus.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(downloadStatus, color = Muted, fontSize = 11.sp)
+        }
+        Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             FilledTonalButton(onClick = onOpenOfficial, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.Download, null)
+                Icon(Icons.Default.OpenInNew, null)
                 Spacer(Modifier.width(6.dp))
-                Text("Download in YouTube Music", fontSize = 11.sp)
+                Text("Open in YouTube Music", fontSize = 11.sp)
             }
             TextButton(onClick = onDisconnect) { Text("Disconnect", color = Muted, fontSize = 11.sp) }
         }
