@@ -1,34 +1,28 @@
 # Blue
 
-Independent Android music-player project built with Kotlin and Jetpack Compose.
+Blue is an Android music player built with Kotlin and Jetpack Compose. Its YouTube Music account, library, search and playback paths use one session and the same InnerTubeX stream-extraction stack used by Metrolist.
 
-## Current implementation
-- Dark violet Home, Search, Library and full-screen player UI.
-- Local sample catalogue and search.
-- Google authorization request for the read-only YouTube scope.
-- YouTube Data API liked-videos fetch with pagination (up to 1,000 results).
-- YouTube liked video items can be opened in the official YouTube Music app.
+## Account and library
 
-## Important limitations
-The YouTube Data API returns the authenticated channel's liked YouTube videos. It does not guarantee a YouTube Music-only library, so the list may contain non-music videos. The app does not extract YouTube Music audio, bypass restrictions, or implement unauthorized downloads. Actual playback of YouTube items is handed to the official YouTube Music app. The in-app sample player is still a UI preview, not a connected audio engine.
+- Connect opens YouTube's account sign-in flow in an in-app WebView and returns to YouTube Music.
+- Blue stores the authenticated web session and the associated visitor/account context in private app storage. Android backup is disabled.
+- The Library reads the account's **Liked music** playlist (`VLLM`) and follows continuation pages.
+- Search and liked songs use the same InnerTube session and parsed song metadata.
+- Song artwork is displayed from the returned thumbnail metadata. The catalogue starts empty; there are no bundled demo tracks.
+- Shuffle creates a shuffled queue from the currently loaded songs.
 
-## Google Cloud setup required
-Before account linking can work on a real install:
-1. Create a Google Cloud project and enable YouTube Data API v3.
-2. Configure the OAuth consent screen and register an Android OAuth client for package `com.tomasthrawat.blue` using the signing certificate SHA-1 for the build you install.
-3. Ensure the OAuth app is in an allowed testing/publishing state for the account.
-4. Build and install Blue, then grant the requested YouTube read-only permission.
+## Playback
 
-No client secret or password is embedded in this app. Authorization uses Google's Android authorization client and the least-privilege YouTube read-only scope.
+Blue uses InnerTubeX's stream extractor and QuackJS-backed player cipher handling, then sends the resolved audio URL and its required request headers to Media3 ExoPlayer. The app does not implement its own signature-cipher parser or a separate Google Sign-In / YouTube Data API account path.
 
-## Minim reference
-Blue is independent and is not a fork. The Minim repository contains account/cloud sync, local library database, search/discovery, playlist import, lyrics/captions, artwork, playback service, queue controls, sleep timer and offline-management modules. Minim is GPL-3.0; any source code reused from it must comply with that license. The current Blue code does not copy Minim source files.
+InnerTubeX is an independent upstream dependency: [MetrolistGroup/innertubex](https://github.com/MetrolistGroup/innertubex). InnerTubeX is licensed under GPL-3.0; review its license and the obligations that apply when distributing Blue with this dependency. Blue does not copy Metrolist source files.
+
+YouTube's web interfaces and stream availability can change. Playback availability can depend on YouTube's client requirements and session state. Sign in again when the stored session expires.
 
 ## Build
-Open in Android Studio with JDK 17 and Android SDK 35. GitHub Actions builds the debug APK.
 
+- JDK 17
+- Android SDK 37
+- Gradle 9.5.3
 
-## YouTube Music account (liked music)
-- Connect YouTube Music opens a Google sign-in WebView and keeps the web session in private app storage (backups are disabled). Disconnect in Library clears it.
-- The Library shows your YouTube Music "Liked music" playlist (all pages, not capped at 1,000) using the unofficial YouTube Music web API, which can change without notice.
-- Offline downloads are not implemented in Blue: "Download in YouTube Music" opens the official Liked music playlist in the YouTube Music app, where its own download feature applies.
+GitHub Actions builds the debug APK on pushes and pull requests to `main`.

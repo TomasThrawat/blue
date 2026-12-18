@@ -1,0 +1,107 @@
+package com.tomasthrawat.blue
+
+import android.app.Activity
+import android.net.Uri
+import android.os.Bundle
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import org.json.JSONObject
+import org.json.JSONTokener
+
+class AccountLoginActivity : ComponentActivity() {
+    private var webView: WebView? = null
+    private var finished = false
+
+    @Suppress("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = FrameLayout(this)
+        val web = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.loadsImagesAutomatically = true
+            settings.javaScriptCanOpenWindowsAutomatically = true
+            webChromeClient = WebChromeClient()
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+        }
+        webView = web
+        root.addView(web, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        setContentView(root)
+
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val uri = request.url
+                return uri.scheme != "https" && uri.scheme != "http"
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                super.onPageFinished(view, url)
+                val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+                if (uri.scheme != "https" || uri.host != "music.youtube.com") return
+                captureSession(view)
+            }
+        }
+        web.loadUrl(LOGIN_URL)
+    }
+
+    private fun captureSession(view: WebView) {
+        val cookie = CookieManager.getInstance().getCookie(MUSIC_ORIGIN).orEmpty()
+        if (!MusicSessionStore.hasAuthCookie(cookie)) return
+        view.evaluateJavascript(SESSION_CONFIG_SCRIPT) { encoded ->
+            if (finished || encoded.isNullOrBlank() || encoded == "null") return@evaluateJavascript
+            val payload = runCatching {
+                JSONTokener(encoded).nextValue() as? String
+            }.getOrNull() ?: return@evaluateJavascript
+            val config = runCatching { JSONObject(payload) }.getOrNull() ?: return@evaluateJavascript
+            val visitorData = config.optString("visitorData")
+            val dataSyncId = config.optString("dataSyncId")
+            val authUser = config.optString("authUser", "0")
+            if (MusicSessionStore.save(this, cookie, visitorData, dataSyncId, authUser)) {
+                finished = true
+                CookieManager.getInstance().flush()
+                setResult(Activity.RESULT_OK)
+                finish()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        webView?.apply {
+            stopLoading()
+            webChromeClient = null
+            webViewClient = WebViewClient()
+            (parent as? ViewGroup)?.removeView(this)
+            destroy()
+        }
+        webView = null
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val MUSIC_ORIGIN = "https://music.youtube.com"
+        private const val LOGIN_URL =
+            "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+        private const val SESSION_CONFIG_SCRIPT = """
+            (function() {
+              var config = window.yt && window.yt.config_ ? window.yt.config_ : {};
+              return JSON.stringify({
+                visitorData: config.VISITOR_DATA || "",
+                dataSyncId: config.DATASYNC_ID || "",
+                authUser: String(config.SESSION_INDEX || "0")
+              });
+            })();
+        """
+    }
+}
