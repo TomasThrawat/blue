@@ -14,7 +14,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - name: Configure Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
+          echo "PATH=${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/16.0/bin:${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools:$PATH" >> "$GITHUB_ENV"
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses >/dev/null
       - name: Install Android SDK 37
         run: sdkmanager --install "platforms;android-37" "build-tools;37.0.0"
       - uses: gradle/actions/setup-gradle@v4
