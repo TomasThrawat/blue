@@ -2,55 +2,75 @@ package com.tomasthrawat.blue
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 
 private val Bg = Color(0xFF030B1D)
 private val Panel = Color(0xFF081A3B)
@@ -72,13 +92,17 @@ private fun BlueApp() {
     val repository = remember { MusicRepository(context.applicationContext) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var tabHistory by remember { mutableStateOf(listOf(0)) }
-    var likedTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
-    var homeTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var likedTracks by remember { mutableStateOf(LocalMusicStore.load(context, LocalMusicStore.LIKES_KEY)) }
+    var downloadedTracks by remember { mutableStateOf(LocalMusicStore.load(context, LocalMusicStore.DOWNLOADS_KEY)) }
+    var homeShelves by remember { mutableStateOf<List<MusicShelf>>(emptyList()) }
+    var homeContinuation by remember { mutableStateOf<String?>(null) }
     var homeLoading by remember { mutableStateOf(false) }
+    var homeRefreshing by remember { mutableStateOf(false) }
     var homeError by remember { mutableStateOf<String?>(null) }
     var accountConnected by remember { mutableStateOf(false) }
     var accountStatus by remember { mutableStateOf("Not connected") }
     var libraryLoading by remember { mutableStateOf(false) }
+    var librarySection by remember { mutableIntStateOf(0) }
     var currentQueue by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var currentIndex by remember { mutableIntStateOf(0) }
     var expandedPlayer by remember { mutableStateOf(false) }
@@ -89,18 +113,34 @@ private fun BlueApp() {
     var playerDurationMs by remember { mutableStateOf(0L) }
     val currentTrack = currentQueue.getOrNull(currentIndex)
 
-    fun loadHomeMusic() {
+    fun toggleLike(track: MusicTrack) {
+        likedTracks = LocalMusicStore.toggleLike(context, track)
+    }
+
+    fun loadHomeMusic(refresh: Boolean = false) {
         if (homeLoading) return
+        if (!refresh && homeContinuation.isNullOrBlank() && homeShelves.isNotEmpty()) return
         homeLoading = true
-        homeError = null
+        if (refresh) {
+            homeRefreshing = true
+            homeContinuation = null
+            homeError = null
+        }
         scope.launch {
             try {
-                homeTracks = repository.loadHomeMusic().shuffled()
-                if (homeTracks.isEmpty()) homeError = "No music is available right now. Refresh to try again."
+                val page = repository.loadHomeMusic(if (refresh) null else homeContinuation)
+                homeShelves = if (refresh || homeShelves.isEmpty()) page.shelves else {
+                    (homeShelves + page.shelves).groupBy { it.title }.map { (title, shelves) ->
+                        MusicShelf(title, shelves.flatMap { it.tracks }.distinctBy { it.videoId })
+                    }
+                }
+                homeContinuation = page.continuation
+                if (homeShelves.isEmpty()) homeError = "No music shelves were returned. Pull down to try again."
             } catch (error: Exception) {
                 homeError = error.message ?: "Couldn't load music right now."
             } finally {
                 homeLoading = false
+                homeRefreshing = false
             }
         }
     }
@@ -108,20 +148,22 @@ private fun BlueApp() {
     fun loadLikedMusic() {
         if (!repository.hasSession()) {
             accountConnected = false
-            accountStatus = "Connect your account to load Liked music."
+            accountStatus = "Connect your account to sync Liked Music."
             return
         }
         libraryLoading = true
-        accountStatus = "Loading your Liked music…"
+        accountStatus = "Syncing your Liked Music…"
         scope.launch {
             try {
-                likedTracks = repository.loadLikedMusic()
+                val remote = repository.loadLikedMusic()
+                // Keep app-local favorites while refreshing the account collection.
+                val merged = (likedTracks + remote).distinctBy { it.videoId }
+                likedTracks = merged
+                LocalMusicStore.save(context, LocalMusicStore.LIKES_KEY, merged)
                 accountConnected = true
-                accountStatus = if (likedTracks.isEmpty()) "Connected · no liked songs found" else "Connected · ${likedTracks.size} liked songs"
-                currentQueue = emptyList()
-                currentIndex = 0
+                accountStatus = if (remote.isEmpty()) "Connected · no liked songs returned" else "Synced ${remote.size} account songs"
             } catch (error: Exception) {
-                accountStatus = error.message ?: "Couldn't load your library."
+                accountStatus = error.message ?: "Couldn't sync your library."
                 accountConnected = repository.hasSession()
             } finally {
                 libraryLoading = false
@@ -129,16 +171,25 @@ private fun BlueApp() {
         }
     }
 
-    val loginLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
+    val loginLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             repository.restoreSession()
             accountConnected = repository.hasSession()
             loadLikedMusic()
-        } else {
-            accountStatus = "Sign-in was cancelled."
+        } else accountStatus = "Sign-in was cancelled."
+    }
+
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val imported = uris.mapNotNull { uri ->
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val name = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Audio file"
+            MusicTrack(uri.toString(), name.substringBeforeLast('.', name), "On this device", "", null, uri.toString())
         }
+        if (imported.isNotEmpty()) downloadedTracks = LocalMusicStore.addLocalAudio(context, imported)
     }
 
     fun playQueue(tracks: List<MusicTrack>, selected: MusicTrack) {
@@ -149,23 +200,8 @@ private fun BlueApp() {
         expandedPlayer = true
     }
 
-    fun shuffleTracks(tracks: List<MusicTrack>) {
-        if (tracks.isEmpty()) return
-        val shuffled = tracks.shuffled()
-        currentQueue = shuffled
-        currentIndex = 0
-        playerError = null
-        expandedPlayer = true
-    }
-
-    fun nextTrack() {
-        if (currentQueue.size > 1) currentIndex = (currentIndex + 1) % currentQueue.size
-    }
-
-    fun previousTrack() {
-        if (currentQueue.size > 1) currentIndex = (currentIndex - 1 + currentQueue.size) % currentQueue.size
-    }
-
+    fun nextTrack() { if (currentQueue.size > 1) currentIndex = (currentIndex + 1) % currentQueue.size }
+    fun previousTrack() { if (currentQueue.size > 1) currentIndex = (currentIndex - 1 + currentQueue.size) % currentQueue.size }
     fun togglePlayback() {
         if (currentTrack != null && !playerLoading && playerError == null) {
             PlayerController.setPlaying(!PlayerController.isPlaying())
@@ -176,7 +212,7 @@ private fun BlueApp() {
     LaunchedEffect(Unit) {
         repository.restoreSession()
         accountConnected = repository.hasSession()
-        loadHomeMusic()
+        loadHomeMusic(refresh = true)
         if (accountConnected) loadLikedMusic()
     }
 
@@ -193,15 +229,17 @@ private fun BlueApp() {
         playerLoading = true
         playing = false
         try {
-            val stream = repository.resolveAudio(track.videoId)
-            PlayerController.playStream(context.applicationContext, stream.url, stream.headers)
+            if (!track.localUri.isNullOrBlank()) {
+                PlayerController.playLocal(context.applicationContext, Uri.parse(track.localUri))
+            } else {
+                val stream = repository.resolveAudio(track.videoId)
+                PlayerController.playStream(context.applicationContext, stream.url, stream.headers)
+            }
             playing = true
         } catch (error: Exception) {
             playerError = error.message ?: "Couldn't play this song."
             playing = false
-        } finally {
-            playerLoading = false
-        }
+        } finally { playerLoading = false }
     }
 
     LaunchedEffect(Unit) {
@@ -216,127 +254,122 @@ private fun BlueApp() {
     }
 
     DisposableEffect(repository) {
-        onDispose {
-            PlayerController.release()
-            repository.close()
-        }
+        onDispose { PlayerController.release(); repository.close() }
     }
 
     val colors = darkColorScheme(
-        primary = Accent,
-        onPrimary = Color.White,
-        secondary = AccentGlow,
-        background = Bg,
-        onBackground = Color.White,
-        surface = Panel,
-        onSurface = Color.White,
-        surfaceVariant = Color(0xFF0B2048),
-        onSurfaceVariant = Muted,
+        primary = Accent, onPrimary = Color.White, secondary = AccentGlow,
+        background = Bg, onBackground = Color.White, surface = Panel,
+        onSurface = Color.White, surfaceVariant = Color(0xFF0B2048), onSurfaceVariant = Muted,
     )
 
     MaterialTheme(colorScheme = colors) {
-        BackHandler(enabled = expandedPlayer || tabHistory.size > 1) {
+        BackHandler(enabled = expandedPlayer || (selectedTab == 2 && librarySection != 0) || tabHistory.size > 1) {
             when {
                 expandedPlayer -> expandedPlayer = false
-                tabHistory.size > 1 -> {
-                    tabHistory = tabHistory.dropLast(1)
-                    selectedTab = tabHistory.last()
-                }
+                selectedTab == 2 && librarySection != 0 -> librarySection = 0
+                tabHistory.size > 1 -> { tabHistory = tabHistory.dropLast(1); selectedTab = tabHistory.last() }
             }
         }
-
-        if (expandedPlayer && currentTrack != null) {
-            PlayerScreen(
-                track = currentTrack,
-                playing = playing,
-                loading = playerLoading,
-                error = playerError,
-                positionMs = playerPositionMs,
-                durationMs = playerDurationMs,
-                close = { expandedPlayer = false },
-                toggle = ::togglePlayback,
-                previous = ::previousTrack,
-                next = ::nextTrack,
-                onSeek = { position -> PlayerController.seekTo(position); playerPositionMs = position },
-            )
-        } else {
-            Scaffold(
-                containerColor = Bg,
-                bottomBar = {
-                    Column {
-                        if (currentTrack != null) {
-                            MiniPlayer(
-                                track = currentTrack,
-                                playing = playing,
-                                open = { expandedPlayer = true },
-                                toggle = ::togglePlayback,
-                                next = ::nextTrack,
-                            )
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
-                                .clip(RoundedCornerShape(28.dp)).background(Panel)
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.SpaceAround,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.AccountCircle)
-                            val names = listOf("Home", "Search", "Account")
-                            icons.forEachIndexed { index, icon ->
-                                Column(
-                                    Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).clickable {
-                                        if (selectedTab != index) {
-                                            selectedTab = index
-                                            tabHistory = tabHistory + index
-                                        }
-                                    }.padding(vertical = 7.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    Icon(icon, contentDescription = names[index], tint = if (selectedTab == index) AccentGlow else Muted, modifier = Modifier.size(24.dp))
-                                    if (selectedTab == index) Spacer(Modifier.padding(top = 4.dp).width(22.dp).height(3.dp).clip(CircleShape).background(AccentGlow))
+        AnimatedContent(
+            targetState = expandedPlayer && currentTrack != null,
+            label = "player-screen-transition",
+            transitionSpec = { (slideInVertically { it / 5 } + fadeIn()) togetherWith (slideOutVertically { -it / 10 } + fadeOut()) },
+        ) { showPlayer ->
+            if (showPlayer && currentTrack != null) {
+                PlayerScreen(
+                    track = currentTrack,
+                    playing = playing,
+                    loading = playerLoading,
+                    error = playerError,
+                    positionMs = playerPositionMs,
+                    durationMs = playerDurationMs,
+                    liked = likedTracks.any { it.videoId == currentTrack.videoId },
+                    close = { expandedPlayer = false },
+                    toggle = ::togglePlayback,
+                    previous = ::previousTrack,
+                    next = ::nextTrack,
+                    toggleLike = { toggleLike(currentTrack) },
+                    onSeek = { position -> PlayerController.seekTo(position); playerPositionMs = position },
+                )
+            } else {
+                Scaffold(
+                    containerColor = Bg,
+                    bottomBar = {
+                        Column {
+                            if (currentTrack != null) {
+                                MiniPlayer(
+                                    track = currentTrack,
+                                    playing = playing,
+                                    liked = likedTracks.any { it.videoId == currentTrack.videoId },
+                                    open = { expandedPlayer = true },
+                                    toggle = ::togglePlayback,
+                                    next = ::nextTrack,
+                                    toggleLike = { toggleLike(currentTrack) },
+                                )
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp)
+                                    .clip(RoundedCornerShape(28.dp)).background(Panel).padding(horizontal = 7.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceAround,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic, Icons.Default.AccountCircle)
+                                val names = listOf("Home", "Search", "Library", "Account")
+                                icons.forEachIndexed { index, icon ->
+                                    Column(
+                                        Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).clickable {
+                                            if (selectedTab != index) { selectedTab = index; tabHistory = tabHistory + index }
+                                        }.padding(vertical = 7.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Icon(icon, names[index], tint = if (selectedTab == index) AccentGlow else Muted, modifier = Modifier.size(24.dp))
+                                        if (selectedTab == index) Spacer(Modifier.padding(top = 4.dp).width(22.dp).height(3.dp).clip(CircleShape).background(AccentGlow))
+                                    }
                                 }
                             }
                         }
+                    },
+                ) { padding ->
+                    when (selectedTab) {
+                        0 -> HomeScreen(
+                            modifier = Modifier.padding(padding), shelves = homeShelves,
+                            likedIds = likedTracks.mapTo(hashSetOf()) { it.videoId },
+                            loading = homeLoading, refreshing = homeRefreshing, error = homeError,
+                            hasMore = !homeContinuation.isNullOrBlank(),
+                            onRefresh = { loadHomeMusic(refresh = true) },
+                            onLoadMore = { loadHomeMusic() },
+                            onPlay = { shelf, track -> playQueue(shelf.tracks, track) },
+                            onToggleLike = ::toggleLike,
+                        )
+                        1 -> SearchScreen(
+                            modifier = Modifier.padding(padding), repository = repository,
+                            likedIds = likedTracks.mapTo(hashSetOf()) { it.videoId },
+                            onToggleLike = ::toggleLike,
+                            onPlay = { track -> playQueue(listOf(track), track) },
+                        )
+                        2 -> LibraryScreen(
+                            modifier = Modifier.padding(padding), section = librarySection,
+                            likes = likedTracks, downloads = downloadedTracks,
+                            onOpenLikes = { librarySection = 1 },
+                            onOpenDownloads = { librarySection = 2 },
+                            onBack = { librarySection = 0 },
+                            onImportAudio = { audioPicker.launch(arrayOf("audio/*")) },
+                            onPlayLikes = { track -> playQueue(likedTracks, track) },
+                            onPlayDownloads = { track -> playQueue(downloadedTracks, track) },
+                            onRemoveLike = { track -> likedTracks = LocalMusicStore.remove(context, LocalMusicStore.LIKES_KEY, track) },
+                            onRemoveDownload = { track ->
+                                runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(track.localUri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                                downloadedTracks = LocalMusicStore.remove(context, LocalMusicStore.DOWNLOADS_KEY, track)
+                            },
+                        )
+                        else -> AccountScreen(
+                            modifier = Modifier.padding(padding), connected = accountConnected,
+                            loading = libraryLoading, status = accountStatus,
+                            onRefresh = ::loadLikedMusic,
+                            onConnect = { loginLauncher.launch(Intent(context, AccountLoginActivity::class.java)) },
+                        )
                     }
-                },
-            ) { padding ->
-                when (selectedTab) {
-                    0 -> HomeScreen(
-                        modifier = Modifier.padding(padding),
-                        discoverTracks = homeTracks,
-                        likedTracks = likedTracks,
-                        connected = accountConnected,
-                        loading = homeLoading,
-                        error = homeError,
-                        onRefresh = ::loadHomeMusic,
-                        onPlayDiscover = { track -> playQueue(homeTracks, track) },
-                        onPlayLiked = { track -> playQueue(likedTracks, track) },
-                        onShuffleLiked = { shuffleTracks(likedTracks) },
-                        onOpenAccount = { selectedTab = 2; tabHistory = tabHistory + 2 },
-                    )
-                    1 -> SearchScreen(
-                        modifier = Modifier.padding(padding),
-                        repository = repository,
-                        onPlay = { track -> playQueue(listOf(track), track) },
-                    )
-                    else -> AccountScreen(
-                        modifier = Modifier.padding(padding),
-                        tracks = likedTracks,
-                        connected = accountConnected,
-                        loading = libraryLoading,
-                        status = accountStatus,
-                        onPlay = { track -> playQueue(likedTracks, track) },
-                        onShuffle = { shuffleTracks(likedTracks) },
-                        onRefresh = ::loadLikedMusic,
-                        onDisconnect = {
-                            repository.disconnect()
-                            accountConnected = false
-                            likedTracks = emptyList()
-                            currentQueue = emptyList()
-                            accountStatus = "Not connected"
-                        },
-                        onConnect = { loginLauncher.launch(Intent(context, AccountLoginActivity::class.java)) },
-                    )
                 }
             }
         }
@@ -346,91 +379,100 @@ private fun BlueApp() {
 @Composable
 private fun HomeScreen(
     modifier: Modifier,
-    discoverTracks: List<MusicTrack>,
-    likedTracks: List<MusicTrack>,
-    connected: Boolean,
+    shelves: List<MusicShelf>,
+    likedIds: Set<String>,
     loading: Boolean,
+    refreshing: Boolean,
     error: String?,
+    hasMore: Boolean,
     onRefresh: () -> Unit,
-    onPlayDiscover: (MusicTrack) -> Unit,
-    onPlayLiked: (MusicTrack) -> Unit,
-    onShuffleLiked: () -> Unit,
-    onOpenAccount: () -> Unit,
+    onLoadMore: () -> Unit,
+    onPlay: (MusicShelf, MusicTrack) -> Unit,
+    onToggleLike: (MusicTrack) -> Unit,
 ) {
+    val listState = rememberLazyListState()
+    var pullDistance by remember { mutableFloatStateOf(0f) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val threshold = with(density) { 88.dp.toPx() }
+    val refreshCallback by rememberUpdatedState(onRefresh)
+    val connection = remember(listState, threshold) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y > 0f && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                    pullDistance += available.y
+                    return Offset(0f, available.y * 0.65f)
+                }
+                return Offset.Zero
+            }
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (pullDistance >= threshold && !refreshing) refreshCallback()
+                pullDistance = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+    LaunchedEffect(listState, shelves.size, loading, hasMore) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }.collectLatest { last ->
+            if (!loading && hasMore && shelves.isNotEmpty() && last >= shelves.size - 2) onLoadMore()
+        }
+    }
     LazyColumn(
-        modifier.fillMaxSize().padding(horizontal = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(top = 18.dp, bottom = 22.dp),
+        state = listState,
+        modifier = modifier.fillMaxSize().nestedScroll(connection).padding(horizontal = 17.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(top = 17.dp, bottom = 20.dp),
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(44.dp).clip(RoundedCornerShape(13.dp))
-                        .background(Brush.linearGradient(listOf(AccentGlow, Color(0xFF0755E8)))),
-                    contentAlignment = Alignment.Center,
-                ) { Text("B", color = Color(0xFF00112E), fontSize = 29.sp, fontWeight = FontWeight.Black) }
+                Box(Modifier.size(43.dp).clip(RoundedCornerShape(13.dp)).background(Brush.linearGradient(listOf(AccentGlow, Color(0xFF0755E8)))), contentAlignment = Alignment.Center) {
+                    Text("B", color = Color(0xFF00112E), fontSize = 29.sp, fontWeight = FontWeight.Black)
+                }
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
                     Text("MINIMAL BLUE", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
-                    Text("Music picked for you", color = Muted, fontSize = 11.sp)
+                    Text("Your music, one library", color = Muted, fontSize = 11.sp)
                 }
-                IconButton(onClick = onOpenAccount) { Icon(Icons.Default.AccountCircle, "Account", tint = Muted) }
+                if (refreshing || loading) CircularProgressIndicator(Modifier.size(18.dp), color = AccentGlow, strokeWidth = 2.dp)
+                else Icon(Icons.Default.Sync, "Pull down to refresh", tint = Muted)
             }
+            if (pullDistance > 12f) Text("↓  Release to refresh", color = AccentGlow, fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp))
         }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Liked Music", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                    Text(if (connected) "${likedTracks.size} liked songs" else "Sign in to see your liked songs", color = Muted, fontSize = 11.sp)
-                }
-                FilledIconButton(
-                    onClick = onShuffleLiked,
-                    enabled = likedTracks.isNotEmpty(),
-                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Accent, contentColor = Color.White),
-                ) { Icon(Icons.Default.Shuffle, "Shuffle liked music") }
-            }
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF123D83), Panel)))
-                    .clickable(enabled = likedTracks.isNotEmpty(), onClick = onShuffleLiked)
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(Color(0xFF174B91)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Favorite, null, tint = Color(0xFFFF5C8A), modifier = Modifier.size(27.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Liked Music", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("♥  Like", color = Muted, fontSize = 11.sp)
-                }
-                Text("${likedTracks.size}", color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        }
-        if (!connected) {
-            item {
-                TextButton(onClick = onOpenAccount) { Icon(Icons.Default.AccountCircle, null); Spacer(Modifier.width(6.dp)); Text("Sign in to sync your Liked Music") }
-            }
-        }
-        if (likedTracks.isNotEmpty()) {
-            items(likedTracks.take(8), key = { "liked-${it.videoId}" }) { track ->
-                TrackRow(track, onClick = { onPlayLiked(track) })
-            }
-        }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Discover", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                IconButton(onClick = onRefresh, enabled = !loading) {
-                    if (loading) CircularProgressIndicator(Modifier.size(18.dp), color = AccentGlow, strokeWidth = 2.dp)
-                    else Icon(Icons.Default.Sync, "Shuffle and refresh music", tint = AccentGlow)
+        if (error != null && shelves.isEmpty()) item { EmptyState("Couldn't load music", error) }
+        items(shelves, key = { it.title }) { shelf ->
+            Column {
+                Text(shelf.title, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(9.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(end = 8.dp)) {
+                    items(shelf.tracks, key = { it.videoId }) { track ->
+                        MusicCard(
+                            track = track,
+                            liked = track.videoId in likedIds,
+                            onClick = { onPlay(shelf, track) },
+                            onToggleLike = { onToggleLike(track) },
+                        )
+                    }
                 }
             }
-            Text("A shuffled selection with artwork", color = Muted, fontSize = 11.sp)
         }
-        if (error != null && discoverTracks.isEmpty()) item { EmptyState("Couldn't load music", error) }
-        if (loading && discoverTracks.isEmpty()) item { Box(Modifier.fillMaxWidth().padding(30.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = AccentGlow) } }
-        items(discoverTracks, key = { "discover-${it.videoId}" }) { track -> TrackRow(track, onClick = { onPlayDiscover(track) }) }
-        if (discoverTracks.isEmpty() && !loading && error == null) item { EmptyState("No songs yet", "Tap refresh to load music.") }
+        if (loading && shelves.isNotEmpty()) item { Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = AccentGlow) } }
+        if (!loading && shelves.isEmpty() && error == null) item { EmptyState("No shelves yet", "Pull down to refresh the music feed.") }
+        if (!hasMore && shelves.isNotEmpty()) item { Text("You're all caught up", color = Muted, fontSize = 11.sp, modifier = Modifier.fillMaxWidth().padding(10.dp)) }
+    }
+}
+
+@Composable
+private fun MusicCard(track: MusicTrack, liked: Boolean, onClick: () -> Unit, onToggleLike: () -> Unit) {
+    Column(Modifier.width(142.dp)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            Artwork(track, Modifier.fillMaxSize())
+            IconButton(onClick = onToggleLike, modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(34.dp).background(Color(0x99030B1D), CircleShape)) {
+                Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like ${track.title}", tint = if (liked) Color(0xFFFF5C8A) else Color.White, modifier = Modifier.size(19.dp))
+            }
+            Box(Modifier.matchParentSize().clip(RoundedCornerShape(13.dp)).clickable(onClick = onClick))
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable(onClick = onClick))
+        Text(track.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -438,6 +480,8 @@ private fun HomeScreen(
 private fun SearchScreen(
     modifier: Modifier,
     repository: MusicRepository,
+    likedIds: Set<String>,
+    onToggleLike: (MusicTrack) -> Unit,
     onPlay: (MusicTrack) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
@@ -446,88 +490,125 @@ private fun SearchScreen(
     var searched by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-
     fun search() {
         if (query.isBlank() || searching) return
         scope.launch {
-            searching = true
-            searched = true
-            error = null
-            results = emptyList()
-            try {
-                results = repository.searchSongs(query.trim())
-            } catch (failure: Exception) {
-                error = failure.message ?: "Music search failed."
-            } finally {
-                searching = false
-            }
+            searching = true; searched = true; error = null; results = emptyList()
+            try { results = repository.searchSongs(query.trim()) }
+            catch (failure: Exception) { error = failure.message ?: "Music search failed." }
+            finally { searching = false }
         }
     }
-
     Column(modifier.fillMaxSize().padding(horizontal = 19.dp)) {
         Spacer(Modifier.height(20.dp))
         Text("Search", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.Bold)
         Text("Find songs and play them instantly", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(18.dp))
         OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Songs, artists, albums…", color = Muted) },
-            singleLine = true,
-            shape = RoundedCornerShape(18.dp),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("Songs, artists, albums…", color = Muted) }, singleLine = true,
+            shape = RoundedCornerShape(18.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { search() }),
-            trailingIcon = {
-                IconButton(onClick = { search() }, enabled = query.isNotBlank() && !searching) {
-                    Icon(Icons.Default.Search, contentDescription = "Search", tint = AccentGlow)
-                }
-            },
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Accent,
-                unfocusedBorderColor = Color(0xFF24406C),
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
-                cursorColor = AccentGlow,
-            ),
+            trailingIcon = { IconButton(onClick = ::search, enabled = query.isNotBlank() && !searching) { Icon(Icons.Default.Search, "Search", tint = AccentGlow) } },
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF24406C), focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = AccentGlow),
         )
         Spacer(Modifier.height(14.dp))
         when {
-            searching -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = AccentGlow)
-            }
+            searching -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = AccentGlow) }
             error != null -> EmptyState("Search couldn't finish", error ?: "Try again.")
             results.isNotEmpty() -> LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(results, key = { it.videoId }) { track -> TrackRow(track, onClick = { onPlay(track) }) }
+                items(results, key = { it.videoId }) { track -> TrackRow(track, liked = track.videoId in likedIds, onClick = { onPlay(track) }, onToggleLike = { onToggleLike(track) }) }
             }
             searched -> EmptyState("No songs found", "Try another title or artist.")
-            else -> EmptyState("Search your next favourite", "Results show songs that can be played in Blue.")
+            else -> EmptyState("Search your next favourite", "Tap the heart to save songs to Likes.")
         }
     }
 }
 
 @Composable
-private fun AccountScreen(
+private fun LibraryScreen(
     modifier: Modifier,
-    tracks: List<MusicTrack>,
-    connected: Boolean,
-    loading: Boolean,
-    status: String,
-    onPlay: (MusicTrack) -> Unit,
-    onShuffle: () -> Unit,
-    onRefresh: () -> Unit,
-    onDisconnect: () -> Unit,
-    onConnect: () -> Unit,
+    section: Int,
+    likes: List<MusicTrack>,
+    downloads: List<MusicTrack>,
+    onOpenLikes: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onBack: () -> Unit,
+    onImportAudio: () -> Unit,
+    onPlayLikes: (MusicTrack) -> Unit,
+    onPlayDownloads: (MusicTrack) -> Unit,
+    onRemoveLike: (MusicTrack) -> Unit,
+    onRemoveDownload: (MusicTrack) -> Unit,
 ) {
+    var pendingDelete by remember { mutableStateOf<MusicTrack?>(null) }
+    val deletingDownload = section == 2
+    Column(modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+        Spacer(Modifier.height(20.dp))
+        if (section == 0) {
+            Text("Library", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.Bold)
+            Text("Your saved music and audio files", color = Muted, fontSize = 12.sp)
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LibraryCard("Likes", "${likes.size} songs", Icons.Default.Favorite, Modifier.weight(1f), onOpenLikes)
+                LibraryCard("Downloaded", "${downloads.size} files", Icons.Default.Download, Modifier.weight(1f), onOpenDownloads)
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
+                Column {
+                    Text(if (section == 1) "Likes" else "Downloaded", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                    Text(if (section == 1) "Your favourite songs" else "Audio files stored on this device", color = Muted, fontSize = 11.sp)
+                }
+            }
+            if (section == 2) {
+                Button(onClick = onImportAudio, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(8.dp)); Text("Import audio files")
+                }
+                Text("Choose audio files already on your device. Long-press a file to remove it from this list.", color = Muted, fontSize = 11.sp)
+            }
+            val tracks = if (section == 1) likes else downloads
+            if (tracks.isEmpty()) {
+                EmptyState(if (section == 1) "No liked songs yet" else "No audio files yet", if (section == 1) "Tap the heart on any song to add it here." else "Import audio files from your device to listen offline.")
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(3.dp), contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp)) {
+                    items(tracks, key = { it.videoId }) { track ->
+                        TrackRow(track, liked = section == 1, onClick = { if (section == 1) onPlayLikes(track) else onPlayDownloads(track) }, onToggleLike = if (section == 1) ({ onRemoveLike(track) }) else null, onLongClick = { pendingDelete = track })
+                    }
+                }
+            }
+        }
+    }
+    pendingDelete?.let { track ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(if (deletingDownload) "Remove audio file?" else "Remove from Likes?") },
+            text = { Text(if (deletingDownload) "This removes the file from Blue's list. The original file on your device is not deleted." else "This removes the song from your saved Likes list.") },
+            confirmButton = {
+                TextButton(onClick = { if (deletingDownload) onRemoveDownload(track) else onRemoveLike(track); pendingDelete = null }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun LibraryCard(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xFF123D83), Panel))).clickable(onClick = onClick).padding(16.dp)) {
+        Icon(icon, null, tint = if (title == "Likes") Color(0xFFFF5C8A) else AccentGlow, modifier = Modifier.size(29.dp))
+        Spacer(Modifier.height(20.dp))
+        Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Text(subtitle, color = Muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun AccountScreen(modifier: Modifier, connected: Boolean, loading: Boolean, status: String, onRefresh: () -> Unit, onConnect: () -> Unit) {
     Column(modifier.fillMaxSize().padding(horizontal = 19.dp)) {
         Spacer(Modifier.height(22.dp))
         Text("Account", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.Bold)
         Text("Connect your YouTube Music account", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(20.dp))
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Panel).padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Panel).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.AccountCircle, null, tint = AccentGlow, modifier = Modifier.size(38.dp))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -537,71 +618,37 @@ private fun AccountScreen(
         }
         Spacer(Modifier.height(14.dp))
         if (connected) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = onRefresh, enabled = !loading, modifier = Modifier.weight(1f)) {
-                    if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp) else Icon(Icons.Default.Sync, null)
-                    Spacer(Modifier.width(5.dp)); Text("Sync Liked Music")
-                }
-                TextButton(onClick = onDisconnect) { Text("Sign out", color = Muted) }
+            FilledTonalButton(onClick = onRefresh, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
+                if (loading) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp) else Icon(Icons.Default.Sync, null)
+                Spacer(Modifier.width(7.dp)); Text("Sync Liked Music")
             }
         } else {
-            Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Link, null); Spacer(Modifier.width(8.dp)); Text("Sign in")
-            }
-        }
-        Spacer(Modifier.height(20.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Liked Music", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (tracks.isNotEmpty()) IconButton(onClick = onShuffle) { Icon(Icons.Default.Shuffle, "Shuffle", tint = AccentGlow) }
-        }
-        if (tracks.isEmpty()) EmptyState("No liked songs loaded", "Sign in and sync to show songs you liked on your account.")
-        else LazyColumn(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            items(tracks, key = { it.videoId }) { track -> TrackRow(track, onClick = { onPlay(track) }) }
+            Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Link, null); Spacer(Modifier.width(8.dp)); Text("Sign in") }
         }
     }
 }
 
 @Composable
 private fun PlayerScreen(
-    track: MusicTrack,
-    playing: Boolean,
-    loading: Boolean,
-    error: String?,
-    positionMs: Long,
-    durationMs: Long,
-    close: () -> Unit,
-    toggle: () -> Unit,
-    previous: () -> Unit,
-    next: () -> Unit,
-    onSeek: (Long) -> Unit,
+    track: MusicTrack, playing: Boolean, loading: Boolean, error: String?, positionMs: Long, durationMs: Long,
+    liked: Boolean, close: () -> Unit, toggle: () -> Unit, previous: () -> Unit, next: () -> Unit,
+    toggleLike: () -> Unit, onSeek: (Long) -> Unit,
 ) {
-    Column(
-        Modifier.fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFF082B68), Bg, Bg)))
-            .padding(horizontal = 23.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF082B68), Bg, Bg))).padding(horizontal = 23.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) { Icon(Icons.Default.ArrowBack, "Close player", tint = Color.White) }
-            Spacer(Modifier.weight(1f))
-            Text("NOW PLAYING", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-            Spacer(Modifier.weight(1f))
-            Spacer(Modifier.width(40.dp))
+            Spacer(Modifier.weight(1f)); Text("NOW PLAYING", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp); Spacer(Modifier.weight(1f)); Spacer(Modifier.width(40.dp))
         }
         Spacer(Modifier.height(14.dp))
         Artwork(track, Modifier.fillMaxWidth().aspectRatio(1f), large = true)
         Spacer(Modifier.height(20.dp))
         Text(track.title, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(track.artist, color = Muted, fontSize = 14.sp, maxLines = 1)
-        Spacer(Modifier.height(17.dp))
+        Spacer(Modifier.height(8.dp))
+        IconButton(onClick = toggleLike) { Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if (liked) "Remove from Likes" else "Add to Likes", tint = if (liked) Color(0xFFFF5C8A) else Muted, modifier = Modifier.size(27.dp)) }
         val hasDuration = durationMs > 0L
-        Slider(
-            value = if (hasDuration) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
-            onValueChange = { value -> if (hasDuration) onSeek((value * durationMs).toLong()) },
-            enabled = hasDuration,
-            colors = SliderDefaults.colors(thumbColor = AccentGlow, activeTrackColor = Accent, inactiveTrackColor = Color(0xFF344B70)),
-        )
+        Slider(value = if (hasDuration) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f, onValueChange = { value -> if (hasDuration) onSeek((value * durationMs).toLong()) }, enabled = hasDuration, colors = SliderDefaults.colors(thumbColor = AccentGlow, activeTrackColor = Accent, inactiveTrackColor = Color(0xFF344B70)))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(formatDuration(positionMs), color = Muted, fontSize = 11.sp)
             Text(if (hasDuration) formatDuration(durationMs) else track.duration.ifBlank { "—" }, color = Muted, fontSize = 11.sp)
@@ -609,31 +656,20 @@ private fun PlayerScreen(
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = previous) { Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(35.dp)) }
-            FilledIconButton(
-                onClick = toggle,
-                enabled = !loading && error == null,
-                modifier = Modifier.size(68.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = Accent),
-            ) {
-                if (loading) CircularProgressIndicator(Modifier.size(28.dp), color = Color.White, strokeWidth = 3.dp)
-                else Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Color.White, modifier = Modifier.size(36.dp))
+            FilledIconButton(onClick = toggle, enabled = !loading && error == null, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Accent)) {
+                if (loading) CircularProgressIndicator(Modifier.size(28.dp), color = Color.White, strokeWidth = 3.dp) else Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Color.White, modifier = Modifier.size(36.dp))
             }
             IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(35.dp)) }
         }
-        when {
-            error != null -> Text(error, color = Color(0xFFFFA6A6), fontSize = 11.sp)
-            loading -> Text("Resolving audio stream…", color = Muted, fontSize = 11.sp)
-            else -> Text("Playing audio", color = Muted, fontSize = 11.sp)
-        }
+        when { error != null -> Text(error, color = Color(0xFFFFA6A6), fontSize = 11.sp); loading -> Text("Preparing audio…", color = Muted, fontSize = 11.sp); else -> Text("Playing audio", color = Muted, fontSize = 11.sp) }
         Spacer(Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun TrackRow(track: MusicTrack, onClick: () -> Unit) {
+private fun TrackRow(track: MusicTrack, liked: Boolean = false, onClick: () -> Unit, onToggleLike: (() -> Unit)? = null, onLongClick: (() -> Unit)? = null) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 2.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(vertical = 6.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Artwork(track, Modifier.size(54.dp))
@@ -642,43 +678,24 @@ private fun TrackRow(track: MusicTrack, onClick: () -> Unit) {
             Text(track.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(track.duration, color = Muted, fontSize = 11.sp)
-    }
-}
-
-@Composable
-private fun Artwork(track: MusicTrack, modifier: Modifier = Modifier, large: Boolean = false) {
-    Box(
-        modifier.clip(RoundedCornerShape(if (large) 28.dp else 13.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF087DFF), Color(0xFF06316F), Panel))),
-        contentAlignment = Alignment.Center,
-    ) {
-        val url = track.thumbnailUrl
-        if (!url.isNullOrBlank()) {
-            AsyncImage(
-                model = url,
-                contentDescription = "Artwork for ${track.title}",
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-            )
-        } else {
-            Text("♪", color = Color.White, fontSize = if (large) 112.sp else 27.sp, fontWeight = FontWeight.Light)
+        if (onToggleLike != null) IconButton(onClick = onToggleLike) {
+            Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if (liked) "Remove like" else "Add like", tint = if (liked) Color(0xFFFF5C8A) else Muted, modifier = Modifier.size(20.dp))
         }
     }
 }
 
 @Composable
-private fun MiniPlayer(
-    track: MusicTrack,
-    playing: Boolean,
-    open: () -> Unit,
-    toggle: () -> Unit,
-    next: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp)
-            .clip(RoundedCornerShape(18.dp)).background(Color(0xFF0A2048)).padding(9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+private fun Artwork(track: MusicTrack, modifier: Modifier = Modifier, large: Boolean = false) {
+    Box(modifier.clip(RoundedCornerShape(if (large) 28.dp else 13.dp)).background(Brush.linearGradient(listOf(Color(0xFF087DFF), Color(0xFF06316F), Panel))), contentAlignment = Alignment.Center) {
+        val url = track.thumbnailUrl
+        if (!url.isNullOrBlank()) AsyncImage(model = url, contentDescription = "Artwork for ${track.title}", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Text("♪", color = Color.White, fontSize = if (large) 112.sp else 27.sp, fontWeight = FontWeight.Light)
+    }
+}
+
+@Composable
+private fun MiniPlayer(track: MusicTrack, playing: Boolean, liked: Boolean, open: () -> Unit, toggle: () -> Unit, next: () -> Unit, toggleLike: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFF0A2048)).padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(onClick = open), verticalAlignment = Alignment.CenterVertically) {
             Artwork(track, Modifier.size(42.dp))
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
@@ -686,6 +703,7 @@ private fun MiniPlayer(
                 Text(track.artist, color = Muted, fontSize = 11.sp, maxLines = 1)
             }
         }
+        IconButton(onClick = toggleLike) { Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like", tint = if (liked) Color(0xFFFF5C8A) else Muted, modifier = Modifier.size(18.dp)) }
         IconButton(onClick = toggle) { Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Color.White) }
         IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White) }
     }
@@ -693,13 +711,9 @@ private fun MiniPlayer(
 
 @Composable
 private fun EmptyState(title: String, subtitle: String) {
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Panel).padding(19.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Panel).padding(19.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-        Spacer(Modifier.height(5.dp))
-        Text(subtitle, color = Muted, fontSize = 11.sp)
+        Spacer(Modifier.height(5.dp)); Text(subtitle, color = Muted, fontSize = 11.sp)
     }
 }
 

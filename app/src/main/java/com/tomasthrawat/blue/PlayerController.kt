@@ -34,6 +34,13 @@ object PlayerController {
         exo.playWhenReady = true
     }
 
+    fun playLocal(context: Context, uri: android.net.Uri) {
+        val exo = ensurePlayer(context)
+        exo.setMediaItem(MediaItem.fromUri(uri))
+        exo.prepare()
+        exo.playWhenReady = true
+    }
+
     fun setPlaying(playing: Boolean) {
         player?.playWhenReady = playing
     }

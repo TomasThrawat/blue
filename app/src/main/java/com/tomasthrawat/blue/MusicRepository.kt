@@ -28,7 +28,11 @@ internal data class MusicTrack(
     val artist: String,
     val duration: String,
     val thumbnailUrl: String?,
+    val localUri: String? = null,
 )
+
+internal data class MusicShelf(val title: String, val tracks: List<MusicTrack>)
+internal data class HomeMusicPage(val shelves: List<MusicShelf>, val continuation: String?)
 
 internal data class ResolvedMusicStream(
     val url: String,
@@ -81,19 +85,25 @@ internal class MusicRepository(context: Context) {
         restoreSession()
     }
 
-    internal suspend fun loadHomeMusic(): List<MusicTrack> = withContext(Dispatchers.IO) {
-        val response = innerTube.browse(
-            client = YouTubeClient.WEB_REMIX,
-            browseId = "FEmusic_home",
-            setLogin = false,
-        )
+    internal suspend fun loadHomeMusic(continuation: String? = null): HomeMusicPage = withContext(Dispatchers.IO) {
+        val response = if (continuation.isNullOrBlank()) {
+            innerTube.browse(client = YouTubeClient.WEB_REMIX, browseId = "FEmusic_home", setLogin = false)
+        } else {
+            innerTube.browse(client = YouTubeClient.WEB_REMIX, continuation = continuation, setLogin = false)
+        }
         val payload = response.bodyAsText()
         if (response.status.value !in 200..299) {
-            throw IOException("Home music request failed: HTTP ${response.status.value}")
+            throw IOException("Home browse failed with HTTP ${response.status.value}: ${extractError(payload)}")
         }
-        val songs = LinkedHashMap<String, MusicTrack>()
-        collectTracks(JSONObject(payload), songs)
-        songs.values.shuffled().take(MAX_HOME_RESULTS)
+        val root = JSONObject(payload)
+        val shelves = ArrayList<MusicShelf>()
+        collectShelves(root, shelves)
+        if (shelves.isEmpty()) {
+            val fallback = LinkedHashMap<String, MusicTrack>()
+            collectTracks(root, fallback)
+            if (fallback.isNotEmpty()) shelves += MusicShelf("For you", fallback.values.toList())
+        }
+        HomeMusicPage(shelves.filter { it.tracks.isNotEmpty() }, findPageContinuation(root))
     }
 
     internal suspend fun loadLikedMusic(): List<MusicTrack> = withContext(Dispatchers.IO) {
@@ -102,14 +112,14 @@ internal class MusicRepository(context: Context) {
         val seenTokens = HashSet<String>()
         var response = innerTube.browse(
             client = YouTubeClient.WEB_REMIX,
-            browseId = "VLLM",
+            browseId = "LM",
             setLogin = true,
         )
-        val initialBrowseError = if (response.status.value == 400) response.bodyAsText().take(1200) else ""
+        val initialBrowseError = if (response.status.value == 400) response.bodyAsText().take(1800) else ""
         if (response.status.value == 400) {
             response = innerTube.browse(
                 client = YouTubeClient.WEB_REMIX,
-                browseId = "LM",
+                browseId = "VLLM",
                 setLogin = true,
             )
         }
@@ -129,10 +139,12 @@ internal class MusicRepository(context: Context) {
                     val error = JSONObject(initialBrowseError).optJSONObject("error")
                     error?.optString("message")?.takeIf(String::isNotBlank)
                 }.getOrNull()
+                val status = runCatching { JSONObject(payload).optJSONObject("error")?.optString("status") }.getOrNull()
                 throw IOException(
                     buildString {
                         append("Liked music request failed: HTTP ${response.status.value}")
-                        (detail ?: initialDetail)?.let { append(" · ").append(it.take(240)) }
+                        status?.takeIf(String::isNotBlank)?.let { append(" · ").append(it.take(80)) }
+                        (detail ?: initialDetail)?.let { append(" · ").append(it.take(500)) }
                     },
                 )
             }
@@ -178,6 +190,41 @@ internal class MusicRepository(context: Context) {
     internal fun close() {
         innerTube.close()
         httpClient.close()
+    }
+
+    private fun extractError(payload: String): String = runCatching {
+        JSONObject(payload).optJSONObject("error")?.optString("message")?.takeIf(String::isNotBlank)
+    }.getOrNull()?.take(350) ?: "YouTube rejected the request."
+
+    private fun findPageContinuation(root: JSONObject): String? {
+        val section = findObject(root, "sectionListRenderer") ?: return null
+        val continuations = section.optJSONArray("continuations") ?: return null
+        for (i in 0 until continuations.length()) {
+            val item = continuations.optJSONObject(i) ?: continue
+            val next = item.optJSONObject("nextContinuationData")?.optString("continuation")
+                ?: item.optJSONObject("reloadContinuationData")?.optString("continuation")
+            if (!next.isNullOrBlank()) return next
+        }
+        return null
+    }
+
+    private fun collectShelves(node: Any?, output: MutableList<MusicShelf>) {
+        when (node) {
+            is JSONObject -> {
+                for (key in node.keys()) {
+                    val child = node.opt(key)
+                    if ((key == "musicCarouselShelfRenderer" || key == "musicShelfRenderer") && child is JSONObject) {
+                        val title = child.optJSONObject("header")?.let { header ->
+                            findObject(header, "title")?.let(::runsText)
+                        } ?: child.optJSONObject("title")?.let(::runsText) ?: "Music"
+                        val tracks = LinkedHashMap<String, MusicTrack>()
+                        collectTracks(child, tracks)
+                        if (tracks.isNotEmpty()) output += MusicShelf(title, tracks.values.toList())
+                    } else collectShelves(child, output)
+                }
+            }
+            is JSONArray -> for (i in 0 until node.length()) collectShelves(node.opt(i), output)
+        }
     }
 
     private fun collectTracks(node: Any?, output: MutableMap<String, MusicTrack>) {
