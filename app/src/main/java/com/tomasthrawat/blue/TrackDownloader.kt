@@ -22,12 +22,12 @@ internal object TrackDownloader {
     }
 
     fun saveFolderUri(context: Context, uri: Uri) {
-        runCatching {
+        try {
             context.contentResolver.takePersistableUriPermission(
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
-        }
+        } catch (_: Exception) {}
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(FOLDER_URI_KEY, uri.toString()).apply()
     }
 
@@ -62,21 +62,18 @@ internal object TrackDownloader {
             val response = httpClient.newCall(requestBuilder.build()).execute()
             if (!response.isSuccessful) {
                 response.close()
-                runCatching { target.delete() }
+                try { target.delete() } catch (_: Exception) {}
                 throw IOException("Download failed: HTTP ${response.code}")
             }
-            val body = response.body ?: run {
-                response.close()
-                throw IOException("Empty response body.")
-            }
-            runCatching {
+            val body = response.body
+            try {
                 context.contentResolver.openOutputStream(target.uri)?.use { output ->
                     body.byteStream().use { input -> input.copyTo(output) }
                 } ?: throw IOException("Could not open the destination file.")
-            }.onFailure {
-                runCatching { target.delete() }
+            } catch (error: Exception) {
+                try { target.delete() } catch (_: Exception) {}
                 response.close()
-                throw it
+                throw error
             }
             response.close()
             Unit
