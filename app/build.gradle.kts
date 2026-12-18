@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.tomasthrawat.blue"
-    compileSdk = 37
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.tomasthrawat.blue"
