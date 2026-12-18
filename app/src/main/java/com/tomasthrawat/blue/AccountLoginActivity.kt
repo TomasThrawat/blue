@@ -31,7 +31,6 @@ class AccountLoginActivity : ComponentActivity() {
         val web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.databaseEnabled = true
             settings.loadsImagesAutomatically = true
             settings.javaScriptCanOpenWindowsAutomatically = true
             webChromeClient = WebChromeClient()
