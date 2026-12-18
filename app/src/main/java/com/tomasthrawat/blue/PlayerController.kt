@@ -16,7 +16,9 @@ object PlayerController {
     internal fun sharedPlayer(context: Context): ExoPlayer = ensurePlayer(context)
 
     private fun ensurePlaybackService(context: Context) {
-        runCatching { context.applicationContext.startService(Intent(context.applicationContext, BlueMusicService::class.java)) }
+        try {
+            context.applicationContext.startService(Intent(context.applicationContext, BlueMusicService::class.java))
+        } catch (_: Exception) {}
     }
 
     private fun ensurePlayer(context: Context): ExoPlayer {
