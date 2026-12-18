@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.documentfile.provider.DocumentFile
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -113,6 +115,9 @@ private fun BlueApp() {
     var playerError by remember { mutableStateOf<String?>(null) }
     var playerPositionMs by remember { mutableStateOf(0L) }
     var playerDurationMs by remember { mutableStateOf(0L) }
+    var downloadingTrackId by remember { mutableStateOf<String?>(null) }
+    var likesDownloadProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var pendingDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val currentTrack = currentQueue.getOrNull(currentIndex)
 
     fun toggleLike(track: MusicTrack) {
@@ -192,6 +197,64 @@ private fun BlueApp() {
             MusicTrack(uri.toString(), name.substringBeforeLast('.', name), "On this device", "", null, uri.toString())
         }
         if (imported.isNotEmpty()) downloadedTracks = LocalMusicStore.addLocalAudio(context, imported)
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val action = pendingDownloadAction
+        pendingDownloadAction = null
+        if (uri != null) {
+            TrackDownloader.saveFolderUri(context, uri)
+            action?.invoke()
+        } else {
+            Toast.makeText(context, "No folder was chosen.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun requestDownloadFolderThen(action: () -> Unit) {
+        if (TrackDownloader.hasUsableFolder(context)) {
+            action()
+        } else {
+            pendingDownloadAction = action
+            folderPicker.launch(null)
+        }
+    }
+
+    fun downloadTrack(track: MusicTrack) {
+        if (!track.localUri.isNullOrBlank()) {
+            Toast.makeText(context, "This file is already on your device.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (downloadingTrackId == track.videoId) return
+        requestDownloadFolderThen {
+            downloadingTrackId = track.videoId
+            scope.launch {
+                val result = TrackDownloader.downloadTrack(context, repository, track)
+                downloadingTrackId = null
+                Toast.makeText(
+                    context,
+                    result.fold({ "Saved \"${track.title}\"" }, { it.message ?: "Download failed." }),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    fun downloadAllLikes() {
+        if (likedTracks.isEmpty() || likesDownloadProgress != null) return
+        requestDownloadFolderThen {
+            scope.launch {
+                likesDownloadProgress = 0 to likedTracks.size
+                val (success, failed) = TrackDownloader.downloadAll(context, repository, likedTracks) { done, total, _ ->
+                    likesDownloadProgress = done to total
+                }
+                likesDownloadProgress = null
+                Toast.makeText(
+                    context,
+                    "Downloaded $success song${if (success == 1) "" else "s"}" + if (failed > 0) " \u00b7 $failed failed" else "",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
     }
 
     fun playQueue(tracks: List<MusicTrack>, selected: MusicTrack) {
@@ -287,11 +350,13 @@ private fun BlueApp() {
                     positionMs = playerPositionMs,
                     durationMs = playerDurationMs,
                     liked = likedTracks.any { it.videoId == currentTrack.videoId },
+                    downloading = downloadingTrackId == currentTrack.videoId,
                     close = { expandedPlayer = false },
                     toggle = ::togglePlayback,
                     previous = ::previousTrack,
                     next = ::nextTrack,
                     toggleLike = { toggleLike(currentTrack) },
+                    onDownload = { downloadTrack(currentTrack) },
                     onSeek = { position -> PlayerController.seekTo(position); playerPositionMs = position },
                 )
             } else {
@@ -353,10 +418,12 @@ private fun BlueApp() {
                         2 -> LibraryScreen(
                             modifier = Modifier.padding(padding), section = librarySection,
                             likes = likedTracks, downloads = downloadedTracks,
+                            likesDownloadProgress = likesDownloadProgress,
                             onOpenLikes = { librarySection = 1 },
                             onOpenDownloads = { librarySection = 2 },
                             onBack = { librarySection = 0 },
                             onImportAudio = { audioPicker.launch(arrayOf("audio/*")) },
+                            onDownloadAllLikes = ::downloadAllLikes,
                             onPlayLikes = { track -> playQueue(likedTracks, track) },
                             onPlayDownloads = { track -> playQueue(downloadedTracks, track) },
                             onRemoveLike = { track -> likedTracks = LocalMusicStore.remove(context, LocalMusicStore.LIKES_KEY, track) },
@@ -531,10 +598,12 @@ private fun LibraryScreen(
     section: Int,
     likes: List<MusicTrack>,
     downloads: List<MusicTrack>,
+    likesDownloadProgress: Pair<Int, Int>?,
     onOpenLikes: () -> Unit,
     onOpenDownloads: () -> Unit,
     onBack: () -> Unit,
     onImportAudio: () -> Unit,
+    onDownloadAllLikes: () -> Unit,
     onPlayLikes: (MusicTrack) -> Unit,
     onPlayDownloads: (MusicTrack) -> Unit,
     onRemoveLike: (MusicTrack) -> Unit,
@@ -565,6 +634,17 @@ private fun LibraryScreen(
                     Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(8.dp)); Text("Import audio files")
                 }
                 Text("Choose audio files already on your device. Long-press a file to remove it from this list.", color = Muted, fontSize = 11.sp)
+            } else if (section == 1 && likes.isNotEmpty()) {
+                val progress = likesDownloadProgress
+                Button(onClick = onDownloadAllLikes, enabled = progress == null, modifier = Modifier.fillMaxWidth()) {
+                    if (progress != null) {
+                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
+                        Spacer(Modifier.width(8.dp)); Text("Downloading \u2026 \${progress.first}/\${progress.second}")
+                    } else {
+                        Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Download all liked songs")
+                    }
+                }
+                Text("Saves every liked song to your chosen folder in one go.", color = Muted, fontSize = 11.sp)
             }
             val tracks = if (section == 1) likes else downloads
             if (tracks.isEmpty()) {
@@ -631,8 +711,8 @@ private fun AccountScreen(modifier: Modifier, connected: Boolean, loading: Boole
 @Composable
 private fun PlayerScreen(
     track: MusicTrack, playing: Boolean, loading: Boolean, error: String?, positionMs: Long, durationMs: Long,
-    liked: Boolean, close: () -> Unit, toggle: () -> Unit, previous: () -> Unit, next: () -> Unit,
-    toggleLike: () -> Unit, onSeek: (Long) -> Unit,
+    liked: Boolean, downloading: Boolean, close: () -> Unit, toggle: () -> Unit, previous: () -> Unit, next: () -> Unit,
+    toggleLike: () -> Unit, onDownload: () -> Unit, onSeek: (Long) -> Unit,
 ) {
     var sliderPosition by remember(track.videoId, durationMs) { mutableFloatStateOf(0f) }
     var isDraggingSlider by remember(track.videoId, durationMs) { mutableStateOf(false) }
@@ -653,7 +733,15 @@ private fun PlayerScreen(
         Text(track.title, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(track.artist, color = Muted, fontSize = 14.sp, maxLines = 1)
         Spacer(Modifier.height(8.dp))
-        IconButton(onClick = toggleLike) { Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if (liked) "Remove from Likes" else "Add to Likes", tint = if (liked) Color(0xFFFF5C8A) else Muted, modifier = Modifier.size(27.dp)) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = toggleLike) { Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if (liked) "Remove from Likes" else "Add to Likes", tint = if (liked) Color(0xFFFF5C8A) else Muted, modifier = Modifier.size(27.dp)) }
+            if (track.localUri.isNullOrBlank()) {
+                IconButton(onClick = onDownload, enabled = !downloading) {
+                    if (downloading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = AccentGlow)
+                    else Icon(Icons.Default.Download, "Download song", tint = Muted, modifier = Modifier.size(25.dp))
+                }
+            }
+        }
         Slider(
             value = if (hasDuration) {
                 if (isDraggingSlider) sliderPosition else (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
