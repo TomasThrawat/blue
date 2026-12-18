@@ -188,7 +188,9 @@ private fun BlueApp() {
 
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val imported = uris.mapNotNull { uri ->
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {}
             val name = runCatching {
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                     if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -428,7 +430,9 @@ private fun BlueApp() {
                             onPlayDownloads = { track -> playQueue(downloadedTracks, track) },
                             onRemoveLike = { track -> likedTracks = LocalMusicStore.remove(context, LocalMusicStore.LIKES_KEY, track) },
                             onRemoveDownload = { track ->
-                                runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(track.localUri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                                try {
+                                    context.contentResolver.releasePersistableUriPermission(Uri.parse(track.localUri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                } catch (_: Exception) {}
                                 downloadedTracks = LocalMusicStore.remove(context, LocalMusicStore.DOWNLOADS_KEY, track)
                             },
                         )
