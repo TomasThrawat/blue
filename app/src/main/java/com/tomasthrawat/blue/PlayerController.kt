@@ -3,6 +3,8 @@ package com.tomasthrawat.blue
 import android.content.Context
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -12,8 +14,8 @@ object PlayerController {
 
     private fun ensurePlayer(context: Context): ExoPlayer {
         player?.let { return it }
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
+        val httpFactory = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+        val dataSourceFactory = DefaultDataSource.Factory(context.applicationContext, httpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
         return ExoPlayer.Builder(context.applicationContext)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -23,9 +25,10 @@ object PlayerController {
 
     fun playStream(context: Context, url: String, headers: Map<String, String>) {
         require(url.startsWith("https://")) { "The audio stream URL must use HTTPS." }
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
+        val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(headers)
+        val dataSourceFactory = DefaultDataSource.Factory(context.applicationContext, httpFactory)
         val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
             .createMediaSource(MediaItem.fromUri(url))
         val exo = ensurePlayer(context)
