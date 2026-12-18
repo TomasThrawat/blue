@@ -32,7 +32,7 @@ internal data class ResolvedMusicStream(
     val headers: Map<String, String>,
 )
 
-class MusicRepository(context: Context) {
+internal class MusicRepository(context: Context) {
     private val appContext = context.applicationContext
     private val httpClient = HttpClient(OkHttp)
     private val innerTube = InnerTube(httpClient = httpClient)
@@ -52,7 +52,7 @@ class MusicRepository(context: Context) {
         innerTube = innerTube,
     )
 
-    fun restoreSession() {
+    internal fun restoreSession() {
         val session = MusicSessionStore.load(appContext)
         innerTube.replaceSession(
             cookie = session?.cookie,
@@ -63,14 +63,14 @@ class MusicRepository(context: Context) {
         )
     }
 
-    fun hasSession(): Boolean = MusicSessionStore.load(appContext) != null
+    internal fun hasSession(): Boolean = MusicSessionStore.load(appContext) != null
 
-    fun disconnect() {
+    internal fun disconnect() {
         MusicSessionStore.clear(appContext)
         restoreSession()
     }
 
-    suspend fun loadLikedMusic(): List<MusicTrack> = withContext(Dispatchers.IO) {
+    internal suspend fun loadLikedMusic(): List<MusicTrack> = withContext(Dispatchers.IO) {
         if (!hasSession()) throw IOException("Connect your account first.")
         val songs = LinkedHashMap<String, MusicTrack>()
         val seenTokens = HashSet<String>()
@@ -102,7 +102,7 @@ class MusicRepository(context: Context) {
         songs.values.toList()
     }
 
-    suspend fun searchSongs(query: String): List<MusicTrack> = withContext(Dispatchers.IO) {
+    internal suspend fun searchSongs(query: String): List<MusicTrack> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
         val response = innerTube.search(
             client = YouTubeClient.WEB_REMIX,
@@ -118,7 +118,7 @@ class MusicRepository(context: Context) {
         songs.values.take(MAX_SEARCH_RESULTS)
     }
 
-    suspend fun resolveAudio(videoId: String): ResolvedMusicStream {
+    internal suspend fun resolveAudio(videoId: String): ResolvedMusicStream {
         if (!VIDEO_ID.matches(videoId)) throw IOException("Invalid video ID.")
         val stream = streamExtractor.extract(
             videoId = videoId,
@@ -128,7 +128,7 @@ class MusicRepository(context: Context) {
         return ResolvedMusicStream(stream.audioUrl, stream.headers)
     }
 
-    fun close() {
+    internal fun close() {
         innerTube.close()
         httpClient.close()
     }

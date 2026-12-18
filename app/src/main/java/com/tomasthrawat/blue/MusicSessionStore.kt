@@ -10,15 +10,14 @@ internal data class MusicSession(
     val authUser: String,
 )
 
-object MusicSessionStore {
+internal object MusicSessionStore {
     private const val PREFS = "blue_music_account"
     private const val COOKIE = "cookie"
     private const val VISITOR_DATA = "visitor_data"
     private const val DATA_SYNC_ID = "data_sync_id"
     private const val AUTH_USER = "auth_user"
     private val authCookieNames = setOf(
-        "SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID",
-        "__Secure-1PSID", "__Secure-3PSID",
+        "SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID",
     )
 
     fun hasAuthCookie(cookie: String): Boolean = cookie.split(';').any { part ->
