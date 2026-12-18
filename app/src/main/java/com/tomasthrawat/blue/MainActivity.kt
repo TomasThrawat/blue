@@ -467,10 +467,10 @@ private fun MusicCard(track: MusicTrack, liked: Boolean, onClick: () -> Unit, on
     Column(Modifier.width(142.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             Artwork(track, Modifier.fillMaxSize())
+            Box(Modifier.matchParentSize().clip(RoundedCornerShape(13.dp)).clickable(onClick = onClick))
             IconButton(onClick = onToggleLike, modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(34.dp).background(Color(0x99030B1D), CircleShape)) {
                 Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like ${track.title}", tint = if (liked) Color(0xFFFF5C8A) else Color.White, modifier = Modifier.size(19.dp))
             }
-            Box(Modifier.matchParentSize().clip(RoundedCornerShape(13.dp)).clickable(onClick = onClick))
         }
         Spacer(Modifier.height(7.dp))
         Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable(onClick = onClick))
