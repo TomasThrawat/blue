@@ -44,4 +44,5 @@ dependencies {
     implementation("io.ktor:ktor-client-content-negotiation:3.6.2")
     implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.2")
     implementation("com.github.MetrolistGroup.innertubex:innertubex:1956379e0a4518760b667e673e5ab60460314842")
+    implementation("androidx.documentfile:documentfile:1.0.1")
 }
