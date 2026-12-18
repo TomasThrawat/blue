@@ -47,6 +47,7 @@ import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -274,6 +275,60 @@ private fun BlueApp() {
     val song = selectedSearchTrack ?: (catalogue.getOrNull(safeCurrent) ?: demoTracks.first())
     val likedTracks = remoteLikes ?: demoTracks.filter { it.id in likedIds }
 
+    var playerPositionMs by remember { mutableStateOf(0L) }
+    var playerDurationMs by remember { mutableStateOf(0L) }
+    var playerLoading by remember { mutableStateOf(false) }
+    var playerError by remember { mutableStateOf<String?>(null) }
+    var loadedStreamTrackId by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose { PlayerController.release() }
+    }
+
+    LaunchedEffect(song.videoId) {
+        val videoId = song.videoId
+        playerPositionMs = 0L
+        playerDurationMs = 0L
+        playerError = null
+        if (videoId == null) {
+            PlayerController.stop()
+            loadedStreamTrackId = null
+            return@LaunchedEffect
+        }
+        if (videoId == loadedStreamTrackId) return@LaunchedEffect
+        playerLoading = true
+        try {
+            val url = withContext(Dispatchers.IO) { DownloadRepository.resolveStreamUrl(videoId) }
+            PlayerController.playUrl(context.applicationContext, url)
+            loadedStreamTrackId = videoId
+            playing = true
+        } catch (error: Exception) {
+            playerError = error.message ?: "Couldn't play this song."
+            playing = false
+        } finally {
+            playerLoading = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(500)
+            if (loadedStreamTrackId != null) {
+                playerPositionMs = PlayerController.positionMs()
+                playerDurationMs = PlayerController.durationMs()
+                playing = PlayerController.isPlaying()
+            }
+        }
+    }
+
+    val togglePlayback: () -> Unit = {
+        if (song.videoId != null && loadedStreamTrackId == song.videoId) {
+            PlayerController.setPlaying(!PlayerController.isPlaying())
+        } else {
+            playing = !playing
+        }
+    }
+
     val appColors = darkColorScheme(primary = Purple, onPrimary = Color(0xFF001A35), secondary = BlueGlow, background = Bg, onBackground = Color.White, surface = Panel, onSurface = Color.White, surfaceVariant = Color(0xFF0B2048), onSurfaceVariant = Muted)
     MaterialTheme(colorScheme = appColors) {
         BackHandler {
@@ -291,11 +346,16 @@ private fun BlueApp() {
                 song = song,
                 playing = playing,
                 isLiked = song.videoId != null || song.id in likedIds,
+                positionMs = playerPositionMs,
+                durationMs = playerDurationMs,
+                loading = playerLoading,
+                error = playerError,
                 close = { expanded = false; selectedSearchTrack = null },
-                toggle = { playing = !playing },
+                toggle = togglePlayback,
                 like = { if (song.videoId == null) likedIds = if (song.id in likedIds) likedIds - song.id else likedIds + song.id },
                 previous = { selectedSearchTrack = null; current = (safeCurrent - 1 + catalogue.size) % catalogue.size },
                 next = { selectedSearchTrack = null; current = (safeCurrent + 1) % catalogue.size },
+                onSeek = { ms -> PlayerController.seekTo(ms); playerPositionMs = ms },
                 openYouTubeMusic = {
                     song.videoId?.let { id ->
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/watch?v=" + id))
@@ -307,10 +367,9 @@ private fun BlueApp() {
             Scaffold(containerColor = MaterialTheme.colorScheme.background, bottomBar = {
                 Column {
                     if (catalogue.isNotEmpty()) {
-                        MiniPlayer(song, playing, { expanded = true }, { playing = !playing }, {
+                        MiniPlayer(song, playing, { expanded = true }, togglePlayback, {
                             selectedSearchTrack = null
                             current = (safeCurrent + 1) % catalogue.size
-                            playing = false
                         })
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).clip(RoundedCornerShape(28.dp)).background(Color(0xFF061735)).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
@@ -617,14 +676,18 @@ private fun PlayerScreen(
     song: Track,
     playing: Boolean,
     isLiked: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    loading: Boolean,
+    error: String?,
     close: () -> Unit,
     toggle: () -> Unit,
     like: () -> Unit,
     previous: () -> Unit,
     next: () -> Unit,
+    onSeek: (Long) -> Unit,
     openYouTubeMusic: () -> Unit
 ) {
-    var progress by remember(song.id) { mutableFloatStateOf(0f) }
     Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF082B68), Bg, Bg))).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -632,14 +695,14 @@ private fun PlayerScreen(
             Spacer(Modifier.weight(1f))
             Text("NOW PLAYING", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
             Spacer(Modifier.weight(1f))
-            Icon(Icons.Default.MoreHoriz, null, tint = Color.White)
+            if (song.videoId != null) {
+                IconButton(onClick = openYouTubeMusic) { Icon(Icons.Default.OpenInNew, "Open in YouTube Music", tint = Color.White) }
+            } else {
+                Icon(Icons.Default.MoreHoriz, null, tint = Color.White)
+            }
         }
         Spacer(Modifier.height(12.dp))
-        if (song.videoId != null) {
-            YouTubeEmbeddedPlayer(song.videoId, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
-        } else {
-            Art(song, Modifier.fillMaxWidth().aspectRatio(1f), large = true)
-        }
+        Art(song, Modifier.fillMaxWidth().aspectRatio(1f), large = true)
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -650,47 +713,43 @@ private fun PlayerScreen(
                 Icon(if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like", tint = if (isLiked) MaterialTheme.colorScheme.primary else Muted)
             }
         }
-        if (song.videoId == null) {
-            Slider(progress, { progress = it }, colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary, activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color(0xFF49445D)))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("—:—", color = Muted, fontSize = 11.sp); Text(song.duration, color = Muted, fontSize = 11.sp)
+        val hasRealDuration = durationMs > 0
+        val progressFraction = if (hasRealDuration) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+        Slider(
+            value = progressFraction,
+            onValueChange = { fraction -> if (hasRealDuration) onSeek((fraction * durationMs).toLong()) },
+            enabled = hasRealDuration,
+            colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary, activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color(0xFF49445D))
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatDuration(positionMs), color = Muted, fontSize = 11.sp)
+            Text(if (hasRealDuration) formatDuration(durationMs) else song.duration, color = Muted, fontSize = 11.sp)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = previous) { Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(34.dp)) }
+            FilledIconButton(onClick = toggle, enabled = !loading, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.primary)) {
+                if (loading) CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp, color = Color.White)
+                else Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Color.White, modifier = Modifier.size(36.dp))
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = previous) { Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(34.dp)) }
-                FilledIconButton(onClick = toggle, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.primary)) {
-                    Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Color.White, modifier = Modifier.size(36.dp))
-                }
-                IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(34.dp)) }
-            }
-            Text("Sample track · local audio playback is not connected.", color = Muted, fontSize = 10.sp)
-        } else {
-            Text("Playback is provided by the official embedded YouTube player.", color = Muted, fontSize = 10.sp)
+            IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(34.dp)) }
+        }
+        when {
+            error != null -> Text(error, color = Color(0xFFFFA6A6), fontSize = 10.sp)
+            loading -> Text("Resolving stream…", color = Muted, fontSize = 10.sp)
+            song.videoId != null -> Text("Streaming audio via YouTube Music · tap the link icon above for the video.", color = Muted, fontSize = 10.sp)
+            else -> Text("Sample track · local audio playback is not connected.", color = Muted, fontSize = 10.sp)
         }
         Spacer(Modifier.weight(1f))
         Spacer(Modifier.height(18.dp))
     }
 }
 
-@Composable
-private fun YouTubeEmbeddedPlayer(videoId: String, modifier: Modifier = Modifier) {
-    AndroidView(
-        modifier = modifier.clip(RoundedCornerShape(18.dp)),
-        factory = { context ->
-            WebView(context).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.mediaPlaybackRequiresUserGesture = false
-                webChromeClient = WebChromeClient()
-                loadUrl("https://www.youtube.com/embed/$videoId?playsinline=1&autoplay=1&controls=1")
-            }
-        },
-        update = { view ->
-            if (view.tag != videoId) {
-                view.tag = videoId
-                view.loadUrl("https://www.youtube.com/embed/$videoId?playsinline=1&autoplay=1&controls=1")
-            }
-        }
-    )
+private fun formatDuration(ms: Long): String {
+    if (ms <= 0) return "0:00"
+    val totalSeconds = ms / 1000
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return "%d:%02d".format(minutes, seconds)
 }
 
 @Composable
