@@ -35,7 +35,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -623,7 +623,7 @@ private fun LibraryScreen(
             }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
                 Column {
                     Text(if (section == 1) "Likes" else "Downloaded", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
                     Text(if (section == 1) "Your favourite songs" else "Audio files stored on this device", color = Muted, fontSize = 11.sp)
@@ -724,7 +724,7 @@ private fun PlayerScreen(
     Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF082B68), Bg, Bg))).padding(horizontal = 23.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = close) { Icon(Icons.Default.ArrowBack, "Close player", tint = Color.White) }
+            IconButton(onClick = close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close player", tint = Color.White) }
             Spacer(Modifier.weight(1f)); Text("NOW PLAYING", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp); Spacer(Modifier.weight(1f)); Spacer(Modifier.width(40.dp))
         }
         Spacer(Modifier.height(14.dp))
