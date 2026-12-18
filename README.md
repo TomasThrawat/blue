@@ -22,7 +22,7 @@ YouTube's web interfaces and stream availability can change. Playback availabili
 ## Build
 
 - JDK 25
-- Android SDK 35
+- Android SDK 37.2 (compile SDK; target SDK remains 35)
 - Gradle 9.9.4
 
 GitHub Actions builds the debug APK on pushes and pull requests to `main`.
