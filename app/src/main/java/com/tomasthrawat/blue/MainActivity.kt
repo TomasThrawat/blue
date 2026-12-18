@@ -434,8 +434,6 @@ private fun HomeScreen(
                     Text("MINIMAL BLUE", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
                     Text("Your music, one library", color = Muted, fontSize = 11.sp)
                 }
-                if (refreshing || loading) CircularProgressIndicator(Modifier.size(18.dp), color = AccentGlow, strokeWidth = 2.dp)
-                else Icon(Icons.Default.Sync, "Pull down to refresh", tint = Muted)
             }
             if (pullDistance > 12f) Text("↓  Release to refresh", color = AccentGlow, fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp))
         }
@@ -636,6 +634,13 @@ private fun PlayerScreen(
     liked: Boolean, close: () -> Unit, toggle: () -> Unit, previous: () -> Unit, next: () -> Unit,
     toggleLike: () -> Unit, onSeek: (Long) -> Unit,
 ) {
+    var sliderPosition by remember(track.videoId, durationMs) { mutableFloatStateOf(0f) }
+    var isDraggingSlider by remember(track.videoId, durationMs) { mutableStateOf(false) }
+    val hasDuration = durationMs > 0L
+    val displayedPositionMs = if (isDraggingSlider && hasDuration) {
+        (sliderPosition.coerceIn(0f, 1f) * durationMs).toLong().coerceIn(0L, durationMs)
+    } else positionMs.coerceAtLeast(0L)
+
     Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF082B68), Bg, Bg))).padding(horizontal = 23.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -649,10 +654,28 @@ private fun PlayerScreen(
         Text(track.artist, color = Muted, fontSize = 14.sp, maxLines = 1)
         Spacer(Modifier.height(8.dp))
         IconButton(onClick = toggleLike) { Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if (liked) "Remove from Likes" else "Add to Likes", tint = if (liked) Color(0xFFFF5C8A) else Muted, modifier = Modifier.size(27.dp)) }
-        val hasDuration = durationMs > 0L
-        Slider(value = if (hasDuration) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f, onValueChange = { value -> if (hasDuration) onSeek((value * durationMs).toLong()) }, enabled = hasDuration, colors = SliderDefaults.colors(thumbColor = AccentGlow, activeTrackColor = Accent, inactiveTrackColor = Color(0xFF344B70)))
+        Slider(
+            value = if (hasDuration) {
+                if (isDraggingSlider) sliderPosition else (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            } else 0f,
+            onValueChange = { value ->
+                if (hasDuration) {
+                    sliderPosition = value.coerceIn(0f, 1f)
+                    isDraggingSlider = true
+                }
+            },
+            onValueChangeFinished = {
+                if (isDraggingSlider && hasDuration) {
+                    val targetMs = (sliderPosition.coerceIn(0f, 1f) * durationMs).toLong().coerceIn(0L, durationMs)
+                    onSeek(targetMs)
+                }
+                isDraggingSlider = false
+            },
+            enabled = hasDuration,
+            colors = SliderDefaults.colors(thumbColor = AccentGlow, activeTrackColor = Accent, inactiveTrackColor = Color(0xFF344B70)),
+        )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatDuration(positionMs), color = Muted, fontSize = 11.sp)
+            Text(formatDuration(displayedPositionMs), color = Muted, fontSize = 11.sp)
             Text(if (hasDuration) formatDuration(durationMs) else track.duration.ifBlank { "—" }, color = Muted, fontSize = 11.sp)
         }
         Spacer(Modifier.height(8.dp))

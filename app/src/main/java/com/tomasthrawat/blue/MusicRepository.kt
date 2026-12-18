@@ -54,7 +54,9 @@ internal class MusicRepository(context: Context) {
             })
         }
     }
-    private val innerTube = InnerTube(httpClient = httpClient)
+    private val innerTube = InnerTube(httpClient = httpClient).apply {
+        locale = BlueYouTubeLocale.current()
+    }
     private val tokenProvider = AndroidTokenProvider(appContext)
     private val playerConfigStore = RemotePlayerConfigStore(
         httpClient = httpClient,
@@ -80,7 +82,9 @@ internal class MusicRepository(context: Context) {
             visitorData = session?.visitorData,
             dataSyncId = session?.dataSyncId?.takeIf(String::isNotBlank),
             authUser = session?.authUser ?: "0",
-            useLoginForBrowse = session != null,
+            // Keep ordinary Home/Search browse requests anonymous; authenticated library
+            // requests opt in explicitly with setLogin = true.
+            useLoginForBrowse = false,
             delegatedSessionId = session?.delegatedSessionId,
         )
     }
@@ -119,17 +123,9 @@ internal class MusicRepository(context: Context) {
         val seenTokens = HashSet<String>()
         var response = innerTube.browse(
             client = YouTubeClient.WEB_REMIX,
-            browseId = "LM",
+            browseId = "FEmusic_liked_videos",
             setLogin = true,
         )
-        val initialBrowseError = if (response.status.value == 400) response.bodyAsText().take(1800) else ""
-        if (response.status.value == 400) {
-            response = innerTube.browse(
-                client = YouTubeClient.WEB_REMIX,
-                browseId = "VLLM",
-                setLogin = true,
-            )
-        }
         var pages = 0
         while (true) {
             val payload = response.bodyAsText()
@@ -142,16 +138,12 @@ internal class MusicRepository(context: Context) {
                     val error = JSONObject(payload).optJSONObject("error")
                     error?.optString("message")?.takeIf(String::isNotBlank)
                 }.getOrNull()
-                val initialDetail = runCatching {
-                    val error = JSONObject(initialBrowseError).optJSONObject("error")
-                    error?.optString("message")?.takeIf(String::isNotBlank)
-                }.getOrNull()
                 val status = runCatching { JSONObject(payload).optJSONObject("error")?.optString("status") }.getOrNull()
                 throw IOException(
                     buildString {
                         append("Liked music request failed: HTTP ${response.status.value}")
                         status?.takeIf(String::isNotBlank)?.let { append(" · ").append(it.take(80)) }
-                        (detail ?: initialDetail)?.let { append(" · ").append(it.take(500)) }
+                        detail?.let { append(" · ").append(it.take(500)) }
                     },
                 )
             }

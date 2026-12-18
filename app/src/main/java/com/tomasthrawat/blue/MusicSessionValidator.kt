@@ -34,7 +34,9 @@ internal object MusicSessionValidator {
             }
         }
         try {
-            val candidate = InnerTube(httpClient = client)
+            val candidate = InnerTube(httpClient = client).apply {
+                locale = BlueYouTubeLocale.current()
+            }
             val normalizedCookie = cookie.trim().trimEnd(';')
             candidate.replaceSession(
                 cookie = normalizedCookie,
