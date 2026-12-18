@@ -70,7 +70,7 @@ internal class MusicRepository(context: Context) {
             visitorData = session?.visitorData,
             dataSyncId = session?.dataSyncId,
             authUser = session?.authUser ?: "0",
-            useLoginForBrowse = session != null,
+            useLoginForBrowse = false,
         )
     }
 
@@ -79,6 +79,21 @@ internal class MusicRepository(context: Context) {
     internal fun disconnect() {
         MusicSessionStore.clear(appContext)
         restoreSession()
+    }
+
+    internal suspend fun loadHomeMusic(): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val response = innerTube.browse(
+            client = YouTubeClient.WEB_REMIX,
+            browseId = "FEmusic_home",
+            setLogin = false,
+        )
+        val payload = response.bodyAsText()
+        if (response.status.value !in 200..299) {
+            throw IOException("Home music request failed: HTTP ${response.status.value}")
+        }
+        val songs = LinkedHashMap<String, MusicTrack>()
+        collectTracks(JSONObject(payload), songs)
+        songs.values.shuffled().take(MAX_HOME_RESULTS)
     }
 
     internal suspend fun loadLikedMusic(): List<MusicTrack> = withContext(Dispatchers.IO) {
@@ -90,6 +105,14 @@ internal class MusicRepository(context: Context) {
             browseId = "VLLM",
             setLogin = true,
         )
+        val initialBrowseError = if (response.status.value == 400) response.bodyAsText().take(1200) else ""
+        if (response.status.value == 400) {
+            response = innerTube.browse(
+                client = YouTubeClient.WEB_REMIX,
+                browseId = "LM",
+                setLogin = true,
+            )
+        }
         var pages = 0
         while (true) {
             val payload = response.bodyAsText()
@@ -98,7 +121,20 @@ internal class MusicRepository(context: Context) {
                     disconnect()
                     throw IOException("Your account session expired. Connect again.")
                 }
-                throw IOException("Liked music request failed: HTTP ${response.status.value}")
+                val detail = runCatching {
+                    val error = JSONObject(payload).optJSONObject("error")
+                    error?.optString("message")?.takeIf(String::isNotBlank)
+                }.getOrNull()
+                val initialDetail = runCatching {
+                    val error = JSONObject(initialBrowseError).optJSONObject("error")
+                    error?.optString("message")?.takeIf(String::isNotBlank)
+                }.getOrNull()
+                throw IOException(
+                    buildString {
+                        append("Liked music request failed: HTTP ${response.status.value}")
+                        (detail ?: initialDetail)?.let { append(" · ").append(it.take(240)) }
+                    },
+                )
             }
             val root = JSONObject(payload)
             collectTracks(root, songs)
@@ -118,7 +154,7 @@ internal class MusicRepository(context: Context) {
         val response = innerTube.search(
             client = YouTubeClient.WEB_REMIX,
             query = query.trim(),
-            setLogin = hasSession(),
+            setLogin = false,
         )
         val payload = response.bodyAsText()
         if (response.status.value !in 200..299) {
@@ -256,6 +292,7 @@ internal class MusicRepository(context: Context) {
     private companion object {
         const val MAX_PLAYLIST_PAGES = 200
         const val MAX_SEARCH_RESULTS = 50
+        const val MAX_HOME_RESULTS = 60
         val VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
     }
 }

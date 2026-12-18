@@ -73,6 +73,9 @@ private fun BlueApp() {
     var selectedTab by remember { mutableIntStateOf(0) }
     var tabHistory by remember { mutableStateOf(listOf(0)) }
     var likedTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var homeTracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var homeLoading by remember { mutableStateOf(false) }
+    var homeError by remember { mutableStateOf<String?>(null) }
     var accountConnected by remember { mutableStateOf(false) }
     var accountStatus by remember { mutableStateOf("Not connected") }
     var libraryLoading by remember { mutableStateOf(false) }
@@ -85,6 +88,22 @@ private fun BlueApp() {
     var playerPositionMs by remember { mutableStateOf(0L) }
     var playerDurationMs by remember { mutableStateOf(0L) }
     val currentTrack = currentQueue.getOrNull(currentIndex)
+
+    fun loadHomeMusic() {
+        if (homeLoading) return
+        homeLoading = true
+        homeError = null
+        scope.launch {
+            try {
+                homeTracks = repository.loadHomeMusic().shuffled()
+                if (homeTracks.isEmpty()) homeError = "No music is available right now. Refresh to try again."
+            } catch (error: Exception) {
+                homeError = error.message ?: "Couldn't load music right now."
+            } finally {
+                homeLoading = false
+            }
+        }
+    }
 
     fun loadLikedMusic() {
         if (!repository.hasSession()) {
@@ -157,6 +176,7 @@ private fun BlueApp() {
     LaunchedEffect(Unit) {
         repository.restoreSession()
         accountConnected = repository.hasSession()
+        loadHomeMusic()
         if (accountConnected) loadLikedMusic()
     }
 
@@ -260,8 +280,8 @@ private fun BlueApp() {
                             horizontalArrangement = Arrangement.SpaceAround,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic)
-                            val names = listOf("Home", "Search", "Library")
+                            val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.AccountCircle)
+                            val names = listOf("Home", "Search", "Account")
                             icons.forEachIndexed { index, icon ->
                                 Column(
                                     Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).clickable {
@@ -283,22 +303,23 @@ private fun BlueApp() {
                 when (selectedTab) {
                     0 -> HomeScreen(
                         modifier = Modifier.padding(padding),
-                        tracks = likedTracks,
+                        discoverTracks = homeTracks,
+                        likedTracks = likedTracks,
                         connected = accountConnected,
-                        status = accountStatus,
-                        loading = libraryLoading,
-                        onConnect = { loginLauncher.launch(Intent(context, AccountLoginActivity::class.java)) },
-                        onRefresh = ::loadLikedMusic,
-                        onPlay = { track -> playQueue(likedTracks, track) },
-                        onShuffle = { shuffleTracks(likedTracks) },
-                        onLibrary = { selectedTab = 2; tabHistory = tabHistory + 2 },
+                        loading = homeLoading,
+                        error = homeError,
+                        onRefresh = ::loadHomeMusic,
+                        onPlayDiscover = { track -> playQueue(homeTracks, track) },
+                        onPlayLiked = { track -> playQueue(likedTracks, track) },
+                        onShuffleLiked = { shuffleTracks(likedTracks) },
+                        onOpenAccount = { selectedTab = 2; tabHistory = tabHistory + 2 },
                     )
                     1 -> SearchScreen(
                         modifier = Modifier.padding(padding),
                         repository = repository,
                         onPlay = { track -> playQueue(listOf(track), track) },
                     )
-                    else -> LibraryScreen(
+                    else -> AccountScreen(
                         modifier = Modifier.padding(padding),
                         tracks = likedTracks,
                         connected = accountConnected,
@@ -325,78 +346,91 @@ private fun BlueApp() {
 @Composable
 private fun HomeScreen(
     modifier: Modifier,
-    tracks: List<MusicTrack>,
+    discoverTracks: List<MusicTrack>,
+    likedTracks: List<MusicTrack>,
     connected: Boolean,
-    status: String,
     loading: Boolean,
-    onConnect: () -> Unit,
+    error: String?,
     onRefresh: () -> Unit,
-    onPlay: (MusicTrack) -> Unit,
-    onShuffle: () -> Unit,
-    onLibrary: () -> Unit,
+    onPlayDiscover: (MusicTrack) -> Unit,
+    onPlayLiked: (MusicTrack) -> Unit,
+    onShuffleLiked: () -> Unit,
+    onOpenAccount: () -> Unit,
 ) {
-    Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 19.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+    LazyColumn(
+        modifier.fillMaxSize().padding(horizontal = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(top = 18.dp, bottom = 22.dp),
     ) {
-        Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(46.dp).clip(RoundedCornerShape(14.dp))
-                    .background(Brush.linearGradient(listOf(AccentGlow, Color(0xFF0755E8)))),
-                contentAlignment = Alignment.Center,
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(44.dp).clip(RoundedCornerShape(13.dp))
+                        .background(Brush.linearGradient(listOf(AccentGlow, Color(0xFF0755E8)))),
+                    contentAlignment = Alignment.Center,
+                ) { Text("B", color = Color(0xFF00112E), fontSize = 29.sp, fontWeight = FontWeight.Black) }
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("MINIMAL BLUE", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+                    Text("Music picked for you", color = Muted, fontSize = 11.sp)
+                }
+                IconButton(onClick = onOpenAccount) { Icon(Icons.Default.AccountCircle, "Account", tint = Muted) }
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Liked Music", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Text(if (connected) "${likedTracks.size} liked songs" else "Sign in to see your liked songs", color = Muted, fontSize = 11.sp)
+                }
+                FilledIconButton(
+                    onClick = onShuffleLiked,
+                    enabled = likedTracks.isNotEmpty(),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Accent, contentColor = Color.White),
+                ) { Icon(Icons.Default.Shuffle, "Shuffle liked music") }
+            }
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xFF123D83), Panel)))
+                    .clickable(enabled = likedTracks.isNotEmpty(), onClick = onShuffleLiked)
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("B", color = Color(0xFF00112E), fontSize = 31.sp, fontWeight = FontWeight.Black)
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("MINIMAL BLUE", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black, letterSpacing = 1.2.sp)
-                Text("Your music, one library", color = Muted, fontSize = 11.sp)
-            }
-            Icon(Icons.Default.Tune, contentDescription = "Music settings", tint = Muted)
-        }
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
-                .background(Brush.linearGradient(listOf(Color(0xFF087DFF), Color(0xFF062B70), Panel)))
-                .padding(18.dp),
-        ) {
-            Text("YOUR MUSIC", color = Color(0xFFC9E7FF), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-            Spacer(Modifier.height(7.dp))
-            Text("Listen without limits", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text("Search songs and play your Liked music in one place.", color = Color(0xFFD5E7FF), fontSize = 12.sp)
-            Spacer(Modifier.height(15.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(onClick = if (connected) onRefresh else onConnect, enabled = !loading) {
-                    if (loading) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
-                    else Icon(if (connected) Icons.Default.Sync else Icons.Default.Link, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (loading) "Loading…" else if (connected) "Refresh library" else "Connect account")
+                Box(Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(Color(0xFF174B91)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Favorite, null, tint = Color(0xFFFF5C8A), modifier = Modifier.size(27.dp))
                 }
-                if (tracks.isNotEmpty()) {
-                    FilledIconButton(onClick = onShuffle, colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White, contentColor = Color(0xFF0755E8))) {
-                        Icon(Icons.Default.Shuffle, contentDescription = "Shuffle liked songs")
-                    }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Liked Music", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("♥  Like", color = Muted, fontSize = 11.sp)
+                }
+                Text("${likedTracks.size}", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+        if (!connected) {
+            item {
+                TextButton(onClick = onOpenAccount) { Icon(Icons.Default.AccountCircle, null); Spacer(Modifier.width(6.dp)); Text("Sign in to sync your Liked Music") }
+            }
+        }
+        if (likedTracks.isNotEmpty()) {
+            items(likedTracks.take(8), key = { "liked-${it.videoId}" }) { track ->
+                TrackRow(track, onClick = { onPlayLiked(track) })
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Discover", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton(onClick = onRefresh, enabled = !loading) {
+                    if (loading) CircularProgressIndicator(Modifier.size(18.dp), color = AccentGlow, strokeWidth = 2.dp)
+                    else Icon(Icons.Default.Sync, "Shuffle and refresh music", tint = AccentGlow)
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Text(status, color = Color(0xFFD5E7FF), fontSize = 11.sp)
+            Text("A shuffled selection with artwork", color = Muted, fontSize = 11.sp)
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Liked music", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                Text(if (connected) "${tracks.size} songs from your account" else "Connect to see your collection", color = Muted, fontSize = 11.sp)
-            }
-            if (tracks.isNotEmpty()) TextButton(onClick = onLibrary) { Text("See all  ›", color = AccentGlow) }
-        }
-        if (tracks.isEmpty()) {
-            EmptyState(
-                title = if (connected) "No liked songs yet" else "Your library starts here",
-                subtitle = if (connected) "Songs you like will appear in this collection." else "Connect your account to load your Liked music playlist.",
-            )
-        } else {
-            tracks.take(12).forEach { track -> TrackRow(track, onClick = { onPlay(track) }) }
-        }
-        Spacer(Modifier.height(20.dp))
+        if (error != null && discoverTracks.isEmpty()) item { EmptyState("Couldn't load music", error) }
+        if (loading && discoverTracks.isEmpty()) item { Box(Modifier.fillMaxWidth().padding(30.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = AccentGlow) } }
+        items(discoverTracks, key = { "discover-${it.videoId}" }) { track -> TrackRow(track, onClick = { onPlayDiscover(track) }) }
+        if (discoverTracks.isEmpty() && !loading && error == null) item { EmptyState("No songs yet", "Tap refresh to load music.") }
     }
 }
 
@@ -473,7 +507,7 @@ private fun SearchScreen(
 }
 
 @Composable
-private fun LibraryScreen(
+private fun AccountScreen(
     modifier: Modifier,
     tracks: List<MusicTrack>,
     connected: Boolean,
@@ -486,43 +520,43 @@ private fun LibraryScreen(
     onConnect: () -> Unit,
 ) {
     Column(modifier.fillMaxSize().padding(horizontal = 19.dp)) {
+        Spacer(Modifier.height(22.dp))
+        Text("Account", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.Bold)
+        Text("Connect your YouTube Music account", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(20.dp))
-        Text("Your library", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.Bold)
-        Text("Your Liked music collection", color = Muted, fontSize = 12.sp)
-        Spacer(Modifier.height(18.dp))
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                .background(Brush.linearGradient(listOf(Color(0xFF087DFF), Color(0xFF062B70), Panel)))
-                .clickable(enabled = tracks.isNotEmpty(), onClick = onShuffle).padding(16.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Panel).padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Default.Favorite, null, tint = Color.White, modifier = Modifier.size(29.dp))
-            Spacer(Modifier.width(13.dp))
+            Icon(Icons.Default.AccountCircle, null, tint = AccentGlow, modifier = Modifier.size(38.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("Liked music", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Text("${tracks.size} songs", color = Color(0xFFD5E7FF), fontSize = 11.sp)
-            }
-            Icon(Icons.Default.Shuffle, null, tint = Color.White)
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            FilledTonalButton(onClick = onRefresh, enabled = connected && !loading, modifier = Modifier.weight(1f)) {
-                if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                else Icon(Icons.Default.Sync, null)
-                Spacer(Modifier.width(5.dp)); Text("Refresh")
-            }
-            TextButton(onClick = if (connected) onDisconnect else onConnect) {
-                Text(if (connected) "Disconnect" else "Connect", color = Muted)
+                Text(if (connected) "Account connected" else "Not connected", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(status, color = Muted, fontSize = 11.sp)
             }
         }
-        Text(status, color = Muted, fontSize = 11.sp)
-        Spacer(Modifier.height(10.dp))
-        if (tracks.isEmpty()) {
-            EmptyState("No music loaded", "Connect your account to see your Liked music playlist.")
+        Spacer(Modifier.height(14.dp))
+        if (connected) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = onRefresh, enabled = !loading, modifier = Modifier.weight(1f)) {
+                    if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp) else Icon(Icons.Default.Sync, null)
+                    Spacer(Modifier.width(5.dp)); Text("Sync Liked Music")
+                }
+                TextButton(onClick = onDisconnect) { Text("Sign out", color = Muted) }
+            }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                items(tracks, key = { it.videoId }) { track -> TrackRow(track, onClick = { onPlay(track) }) }
+            Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Link, null); Spacer(Modifier.width(8.dp)); Text("Sign in")
             }
+        }
+        Spacer(Modifier.height(20.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Liked Music", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (tracks.isNotEmpty()) IconButton(onClick = onShuffle) { Icon(Icons.Default.Shuffle, "Shuffle", tint = AccentGlow) }
+        }
+        if (tracks.isEmpty()) EmptyState("No liked songs loaded", "Sign in and sync to show songs you liked on your account.")
+        else LazyColumn(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            items(tracks, key = { it.videoId }) { track -> TrackRow(track, onClick = { onPlay(track) }) }
         }
     }
 }

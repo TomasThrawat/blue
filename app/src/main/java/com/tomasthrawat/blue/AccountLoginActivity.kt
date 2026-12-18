@@ -96,10 +96,18 @@ class AccountLoginActivity : ComponentActivity() {
         private const val SESSION_CONFIG_SCRIPT = """
             (function() {
               var config = window.yt && window.yt.config_ ? window.yt.config_ : {};
+              var ytcfg = window.ytcfg;
+              function read(key, fallback) {
+                try {
+                  var value = ytcfg && typeof ytcfg.get === "function" ? ytcfg.get(key) : null;
+                  if (value !== null && value !== undefined && value !== "") return value;
+                } catch (_) {}
+                return config[key] || fallback;
+              }
               return JSON.stringify({
-                visitorData: config.VISITOR_DATA || "",
-                dataSyncId: config.DATASYNC_ID || "",
-                authUser: String(config.SESSION_INDEX || "0")
+                visitorData: String(read("VISITOR_DATA", "")),
+                dataSyncId: String(read("DATASYNC_ID", "")),
+                authUser: String(read("SESSION_INDEX", "0"))
               });
             })();
         """
