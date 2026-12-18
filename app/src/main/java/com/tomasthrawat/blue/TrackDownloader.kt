@@ -85,7 +85,7 @@ internal object TrackDownloader {
         val response = httpClient.newCall(
             requestBuilder(stream, "bytes=$start-$end").build(),
         ).execute()
-        response.use {
+        return response.use {
             if (response.code != 206) throw IOException("Audio range request failed: HTTP ${response.code}")
             val expectedBytes = end - start + 1L
             val match = CONTENT_RANGE.matchEntire(response.header("Content-Range").orEmpty())
