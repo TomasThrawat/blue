@@ -1026,7 +1026,7 @@ private fun PlayerScreen(
             Spacer(Modifier.weight(1f))
             Text(if (hasDuration) formatDuration(effectiveDurationMs) else track.duration.ifBlank { "—" }, color = Muted, fontSize = 11.sp)
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(24.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = previous) { Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(35.dp)) }
             FilledIconButton(onClick = toggle, enabled = !loading && error == null, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.primary)) {

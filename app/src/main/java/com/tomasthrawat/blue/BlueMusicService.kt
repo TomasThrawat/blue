@@ -58,9 +58,6 @@ class BlueMusicService : MediaSessionService() {
                     CommandButton.Builder(CommandButton.ICON_NEXT)
                         .setSessionCommand(nextCommand)
                         .build(),
-                    CommandButton.Builder(CommandButton.ICON_STOP)
-                        .setPlayerCommand(Player.COMMAND_STOP)
-                        .build(),
                 ),
             )
             .build()
