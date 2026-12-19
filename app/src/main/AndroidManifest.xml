@@ -19,7 +19,7 @@
             android:foregroundServiceType="dataSync" />
         <service
             android:name=".BlueMusicService"
-            android:exported="false"
+            android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />
