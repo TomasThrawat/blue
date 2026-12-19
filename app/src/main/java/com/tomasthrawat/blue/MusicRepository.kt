@@ -8,6 +8,9 @@ import com.metrolist.innertubex.cipher.YouTubeCipherService
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
+import com.metrolist.innertubex.sabr.ExperimentalSabrApi
+import com.metrolist.innertubex.sabr.SabrAudioStream
+import com.metrolist.innertubex.sabr.SabrBootstrap
 import com.tomasthrawat.blue.playback.AndroidTokenProvider
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.models.YouTubeClient
@@ -22,9 +25,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collect
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
+import android.util.Base64
+import kotlin.math.abs
 
 internal data class MusicTrack(
     val videoId: String,
@@ -41,6 +50,9 @@ internal data class HomeMusicPage(val shelves: List<MusicShelf>, val continuatio
 internal data class ResolvedMusicStream(
     val url: String,
     val headers: Map<String, String>,
+    val mimeType: String? = null,
+    val sabrBootstrap: SabrBootstrap? = null,
+    val sabrTokenSupplier: (suspend () -> ByteArray?)? = null,
 )
 
 internal class MusicRepository(context: Context) {
@@ -199,6 +211,108 @@ internal class MusicRepository(context: Context) {
         return ResolvedMusicStream(stream.audioUrl, stream.headers)
     }
 
+    /** Resolve a download-capable audio resource, including YouTube's segmented SABR transport. */
+    internal suspend fun resolveDownloadAudio(
+        videoId: String,
+        preferSabr: Boolean = false,
+    ): ResolvedMusicStream {
+        if (!VIDEO_ID.matches(videoId)) throw IOException("Invalid video ID.")
+        val hints = ContentHints(wantVideo = false, sabrFirst = preferSabr).withStreamCapabilities(
+            allowHls = false,
+            allowSabr = true,
+            allowBoundedRange = true,
+            allowProgressive = true,
+        )
+        val stream = streamExtractor.extract(
+            videoId = videoId,
+            hints = hints,
+            audioQuality = AudioQuality.HIGH,
+        ) ?: throw IOException("No downloadable audio stream was returned for this song.")
+        val bootstrap = stream.sabrBootstrap
+        if (bootstrap == null && !stream.audioUrl.startsWith("https://")) {
+            throw IOException("YouTube returned no supported audio transport for this song.")
+        }
+        val tokenSupplier: (suspend () -> ByteArray?)? =
+            bootstrap?.takeIf { it.poToken == null }?.let { sabrBootstrap ->
+                suspend {
+                    val session = innerTube.sessionSnapshot()
+                    val visitorData = sabrBootstrap.tokenVisitorData?.takeIf(String::isNotBlank)
+                        ?: session.visitorData?.takeIf(String::isNotBlank)
+                    if (visitorData.isNullOrBlank()) {
+                        null
+                    } else {
+                        val result = tokenProvider.getPoToken(sabrBootstrap.videoId, visitorData, session.cookie)
+                        if (result == null || result.visitorData != visitorData || result.streamingDataToken.isBlank()) {
+                            null
+                        } else {
+                            val normalized = result.streamingDataToken.replace('-', '+').replace('_', '/')
+                            val padded = normalized.padEnd(normalized.length + (4 - normalized.length % 4) % 4, '=')
+                            runCatching { Base64.decode(padded, Base64.DEFAULT) }
+                                .getOrNull()
+                                ?.takeIf { it.isNotEmpty() && it.size <= 16 * 1024 }
+                        }
+                    }
+                }
+            }
+        return ResolvedMusicStream(
+            url = stream.audioUrl,
+            headers = stream.headers,
+            mimeType = stream.mimeType ?: bootstrap?.mimeType,
+            sabrBootstrap = bootstrap,
+            sabrTokenSupplier = tokenSupplier,
+        )
+    }
+
+    /** Download all ordered SABR chunks; never treat the SABR placeholder URL as a normal HTTP file. */
+    @OptIn(ExperimentalSabrApi::class)
+    internal suspend fun downloadSabrAudio(
+        stream: ResolvedMusicStream,
+        destination: File,
+        onProgress: (downloaded: Long, total: Long?, remainingMillis: Long?) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val bootstrap = stream.sabrBootstrap ?: throw IOException("Missing SABR audio session.")
+        val expectedBytes = bootstrap.contentLengthBytes
+        if (expectedBytes != null && expectedBytes !in 1..MAX_SABR_DOWNLOAD_BYTES) {
+            throw IOException("The audio stream reported an invalid file size.")
+        }
+        var written = 0L
+        var lastEndMs = 0L
+        destination.outputStream().buffered().use { output ->
+            SabrAudioStream(
+                httpClient = httpClient,
+                bootstrap = bootstrap,
+                maxRequestsWithoutProgress = 2,
+                tokenSupplier = stream.sabrTokenSupplier,
+            ).chunks().collect { chunk ->
+                currentCoroutineContext().ensureActive()
+                if (chunk.startRange != written) {
+                    throw IOException("SABR audio arrived with a missing or out-of-order segment.")
+                }
+                val end = chunk.endRangeExclusive
+                if (end > MAX_SABR_DOWNLOAD_BYTES || (expectedBytes != null && end > expectedBytes)) {
+                    throw IOException("The audio stream exceeded its reported size.")
+                }
+                output.write(chunk.data)
+                written = end
+                val startMs = chunk.startMs
+                val durationMs = chunk.durationMs
+                if (startMs != null && durationMs != null && startMs >= 0L && durationMs >= 0L && startMs <= Long.MAX_VALUE - durationMs) {
+                    lastEndMs = maxOf(lastEndMs, startMs + durationMs)
+                }
+                onProgress(written, expectedBytes, null)
+            }
+            output.flush()
+        }
+        currentCoroutineContext().ensureActive()
+        if (written < 1024L || (expectedBytes != null && written != expectedBytes)) {
+            throw IOException("SABR audio ended before the complete track was downloaded.")
+        }
+        val expectedDuration = bootstrap.durationMs
+        if (expectedDuration > 0L && abs(lastEndMs - expectedDuration) > maxOf(2_000L, expectedDuration / 100L)) {
+            throw IOException("SABR audio did not contain the complete track duration.")
+        }
+    }
+
     internal fun close() {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
             tokenProvider.close()
@@ -352,6 +466,7 @@ internal class MusicRepository(context: Context) {
     }
 
     private companion object {
+        const val MAX_SABR_DOWNLOAD_BYTES = 512L * 1024L * 1024L
         const val MAX_PLAYLIST_PAGES = 200
         const val MAX_SEARCH_RESULTS = 50
         const val MAX_HOME_RESULTS = 60

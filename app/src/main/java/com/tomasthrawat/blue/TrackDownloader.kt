@@ -324,11 +324,12 @@ internal object TrackDownloader {
         folder: DocumentFile,
         tempFile: File,
         fileName: String,
+        mimeType: String,
         onCopyProgress: (Long, Long?, Long?) -> Unit,
     ): String {
         val stagedName = ".$fileName.part"
         val backupName = ".$fileName.backup"
-        val staged = folder.createFile("audio/mp4", stagedName)
+        val staged = folder.createFile(mimeType, stagedName)
             ?: throw IOException("Could not create a temporary file in the chosen folder.")
         var published = false
         try {
@@ -401,34 +402,63 @@ internal object TrackDownloader {
             return Result.failure(error)
         }
         try {
-            val stream = repository.resolveAudio(track.videoId)
             val customFolderUri = savedFolderUri(context)
             val customFolder = customFolderUri?.let { DocumentFile.fromTreeUri(context, it) }
             if (customFolderUri != null && (customFolder == null || !customFolder.exists() || !customFolder.canWrite())) {
                 throw IOException("The selected download folder is no longer available. Choose another folder or use the default location.")
             }
 
-            val fileName = "${sanitize(track.artist)} - ${sanitize(track.title)}.m4a"
             val transferProgress: (Long, Long?, Long?) -> Unit = { downloaded, total, remaining ->
                 emit("Downloading", downloaded, total, remaining)
             }
-            val ranged = try {
-                downloadWithRanges(stream, tempFile, transferProgress)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                emit("Retrying with a single stream", 0L, null, null)
-                false
+            var resolvedMimeType: String? = null
+            var transferComplete = false
+            var lastTransferError: Exception? = null
+            for (attempt in 0 until MAX_STREAM_ATTEMPTS) {
+                try {
+                    // Each retry starts with a clean temporary file and a newly extracted stream URL/session.
+                    tempFile.outputStream().use { }
+                    val stream = repository.resolveDownloadAudio(track.videoId, preferSabr = attempt > 0)
+                    resolvedMimeType = stream.mimeType
+                    if (stream.sabrBootstrap != null) {
+                        repository.downloadSabrAudio(stream, tempFile, transferProgress)
+                    } else {
+                        val ranged = try {
+                            downloadWithRanges(stream, tempFile, transferProgress)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            emit("Retrying with a single stream", 0L, null, null)
+                            false
+                        }
+                        if (!ranged) downloadSingleStream(stream, tempFile, transferProgress)
+                    }
+                    if (tempFile.length() <= 0L) throw IOException("The downloaded audio file is empty.")
+                    transferComplete = true
+                    break
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    lastTransferError = error
+                    if (attempt + 1 >= MAX_STREAM_ATTEMPTS) throw error
+                    val reason = error.message?.takeIf(String::isNotBlank)?.take(90) ?: "stream request failed"
+                    emit("Refreshing audio stream (${attempt + 2}/$MAX_STREAM_ATTEMPTS): $reason", 0L, null, null)
+                }
             }
-            if (!ranged) downloadSingleStream(stream, tempFile, transferProgress)
-            if (tempFile.length() <= 0L) throw IOException("The downloaded audio file is empty.")
+            if (!transferComplete) throw lastTransferError ?: IOException("Audio download failed.")
+            val (extension, outputMimeType) = when {
+                resolvedMimeType.orEmpty().contains("webm", ignoreCase = true) -> ".webm" to "audio/webm"
+                resolvedMimeType.orEmpty().contains("mpeg", ignoreCase = true) -> ".mp3" to "audio/mpeg"
+                else -> ".m4a" to "audio/mp4"
+            }
+            val fileName = "${sanitize(track.artist)} - ${sanitize(track.title)}$extension"
 
             emit("Saving to download location", 0L, tempFile.length(), null)
             val copyProgress: (Long, Long?, Long?) -> Unit = { copied, total, remaining ->
                 emit("Saving to download location", copied, total, remaining)
             }
             val savedUri = if (customFolder != null) {
-                publishToDocumentFolder(context, customFolder, tempFile, fileName, copyProgress)
+                publishToDocumentFolder(context, customFolder, tempFile, fileName, outputMimeType, copyProgress)
             } else {
                 publishToInternalFolder(context, tempFile, fileName, copyProgress)
             }
@@ -493,4 +523,6 @@ internal object TrackDownloader {
         }
         success to failed
     }
+
+    private const val MAX_STREAM_ATTEMPTS = 3
 }
