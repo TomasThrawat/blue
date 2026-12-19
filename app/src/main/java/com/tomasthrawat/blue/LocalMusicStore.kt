@@ -57,7 +57,8 @@ internal object LocalMusicStore {
     }
 
     fun addLocalAudio(context: Context, tracks: List<MusicTrack>): List<MusicTrack> {
-        val updated = load(context, DOWNLOADS) + tracks
+        val incomingIds = tracks.mapTo(hashSetOf()) { it.videoId }
+        val updated = load(context, DOWNLOADS).filterNot { it.videoId in incomingIds } + tracks
         save(context, DOWNLOADS, updated)
         return load(context, DOWNLOADS)
     }

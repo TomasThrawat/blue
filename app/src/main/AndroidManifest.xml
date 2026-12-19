@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <application
         android:allowBackup="false"
@@ -12,8 +14,12 @@
         android:theme="@android:style/Theme.Material.NoActionBar">
         <service android:name=".playback.PoTokenService" android:exported="false" />
         <service
-            android:name=".BlueMusicService"
+            android:name=".DownloadNotificationService"
             android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".BlueMusicService"
+            android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />
