@@ -426,8 +426,16 @@ internal class MusicRepository(context: Context) {
         is JSONObject -> {
             val thumbnails = node.optJSONArray("thumbnails")
             val fromArray = thumbnails?.let { array ->
-                (0 until array.length()).mapNotNull { array.optJSONObject(it)?.optString("url") }
-                    .lastOrNull { it.startsWith("https://") }
+                val candidates = (0 until array.length()).mapNotNull { index ->
+                    val thumbnail = array.optJSONObject(index) ?: return@mapNotNull null
+                    val url = thumbnail.optString("url").takeIf { it.startsWith("https://") }
+                        ?: return@mapNotNull null
+                    val width = thumbnail.optInt("width").coerceAtLeast(0).toLong()
+                    val height = thumbnail.optInt("height").coerceAtLeast(0).toLong()
+                    Triple(index, url, width * height)
+                }
+                // YouTube Music can return thumbnail sizes in different orders; prefer the largest image.
+                candidates.maxWithOrNull(compareBy<Triple<Int, String, Long>> { it.third }.thenBy { it.first })?.second
             }
             fromArray ?: run {
                 val keys = node.keys()

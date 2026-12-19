@@ -2,6 +2,7 @@ package com.tomasthrawat.blue
 
 import android.content.Context
 import android.content.Intent
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -18,9 +19,10 @@ object PlayerController {
     internal fun sharedPlayer(context: Context): ExoPlayer = ensurePlayer(context)
 
     private fun ensurePlaybackService(context: Context) {
-        try {
-            context.applicationContext.startService(Intent(context.applicationContext, BlueMusicService::class.java))
-        } catch (_: Exception) {}
+        val appContext = context.applicationContext
+        checkNotNull(appContext.startService(Intent(appContext, BlueMusicService::class.java))) {
+            "The background playback service couldn't be started."
+        }
     }
 
     private fun ensurePlayer(context: Context): ExoPlayer {
@@ -31,7 +33,17 @@ object PlayerController {
         return ExoPlayer.Builder(context.applicationContext)
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
-            .also { player = it }
+            .also { exo ->
+                exo.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                        .build(),
+                    true,
+                )
+                exo.setHandleAudioBecomingNoisy(true)
+                player = exo
+            }
     }
 
     fun playStream(

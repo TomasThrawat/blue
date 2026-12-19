@@ -77,6 +77,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Size
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -85,9 +87,7 @@ import kotlinx.coroutines.flow.collectLatest
 
 private val Bg = Color.Black
 private val Panel = Color.Black
-private val Accent = Color(0xFF168BFF)
-private val AccentGlow = Color(0xFF00B7FF)
-private val Muted = Color(0xFF9BB2D8)
+private val Muted = Color(0xFFB8B8B8)
 
 private data class DownloadBatchProgress(
     val completed: Int,
@@ -423,10 +423,24 @@ private fun BlueApp() {
         onDispose { repository.close() }
     }
 
-    val colors = darkColorScheme(
-        primary = Accent, onPrimary = Color.White, secondary = AccentGlow,
-        background = Bg, onBackground = Color.White, surface = Bg,
-        onSurface = Color.White, surfaceVariant = Color.Black, onSurfaceVariant = Muted,
+    val baseColors = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        dynamicDarkColorScheme(context)
+    } else {
+        darkColorScheme(
+            primary = Color(0xFFD0BCFF),
+            onPrimary = Color(0xFF381E72),
+            secondary = Color(0xFFCCC2DC),
+            onSecondary = Color(0xFF332D41),
+            tertiary = Color(0xFFEFB8C8),
+        )
+    }
+    val colors = baseColors.copy(
+        background = Bg,
+        onBackground = Color.White,
+        surface = Bg,
+        onSurface = Color.White,
+        surfaceVariant = Panel,
+        onSurfaceVariant = Muted,
     )
 
     MaterialTheme(colorScheme = colors) {
@@ -453,7 +467,6 @@ private fun BlueApp() {
                                 track = miniTrack,
                                 playing = playing,
                                 liked = likedTracks.any { it.videoId == miniTrack.videoId },
-                                downloaded = miniTrack.videoId in downloadedIds || !miniTrack.localUri.isNullOrBlank(),
                                 open = { expandedPlayer = true },
                                 toggle = ::togglePlayback,
                                 next = ::nextTrack,
@@ -463,24 +476,32 @@ private fun BlueApp() {
                             Spacer(Modifier.height(0.dp))
                         }
                     }
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp)
-                            .clip(RoundedCornerShape(28.dp)).background(Panel).padding(horizontal = 7.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceAround,
-                        verticalAlignment = Alignment.CenterVertically,
+                    NavigationBar(
+                        containerColor = Color.Black,
+                        contentColor = Color.White,
+                        tonalElevation = 0.dp,
                     ) {
                         val icons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic, Icons.Default.AccountCircle)
                         val names = listOf("Home", "Search", "Library", "Account")
                         icons.forEachIndexed { index, icon ->
-                            Column(
-                                Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).clickable {
-                                    if (selectedTab != index) { selectedTab = index; tabHistory = tabHistory + index }
-                                }.padding(vertical = 7.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Icon(icon, names[index], tint = if (selectedTab == index) AccentGlow else Muted, modifier = Modifier.size(24.dp))
-                                if (selectedTab == index) Spacer(Modifier.padding(top = 4.dp).width(22.dp).height(3.dp).clip(CircleShape).background(AccentGlow))
-                            }
+                            NavigationBarItem(
+                                selected = selectedTab == index,
+                                onClick = {
+                                    if (selectedTab != index) {
+                                        selectedTab = index
+                                        tabHistory = tabHistory + index
+                                    }
+                                },
+                                icon = { Icon(icon, contentDescription = names[index]) },
+                                label = { Text(names[index], fontSize = 10.sp) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    unselectedIconColor = Muted,
+                                    unselectedTextColor = Muted,
+                                ),
+                            )
                         }
                     }
                 }
@@ -628,23 +649,27 @@ private fun HomeScreen(
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(43.dp).clip(RoundedCornerShape(13.dp)).background(Brush.linearGradient(listOf(AccentGlow, Color(0xFF0755E8)))), contentAlignment = Alignment.Center) {
-                    Text("B", color = Color(0xFF00112E), fontSize = 29.sp, fontWeight = FontWeight.Black)
+                Box(
+                    Modifier.size(46.dp).clip(RoundedCornerShape(15.dp))
+                        .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary))),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("B", color = MaterialTheme.colorScheme.onPrimary, fontSize = 29.sp, fontWeight = FontWeight.Black)
                 }
-                Spacer(Modifier.width(11.dp))
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("MINIMAL BLUE", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
-                    Text("Your music, one library", color = Muted, fontSize = 11.sp)
+                    Text("BLUE", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
+                    Text("Your music, one library", color = Muted, fontSize = 12.sp)
                 }
             }
-            if (pullDistance > 12f) Text("↓  Release to refresh", color = AccentGlow, fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp))
+            if (pullDistance > 12f) Text("↓  Release to refresh", color = MaterialTheme.colorScheme.secondary, fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp))
         }
         if (error != null && shelves.isEmpty()) item { EmptyState("Couldn't load music", error) }
         items(shelves, key = { it.title }) { shelf ->
             Column {
-                Text(shelf.title, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(9.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(end = 8.dp)) {
+                Text(shelf.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(11.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(end = 8.dp)) {
                     items(shelf.tracks, key = { it.videoId }) { track ->
                         MusicCard(
                             track = track,
@@ -657,7 +682,7 @@ private fun HomeScreen(
                 }
             }
         }
-        if (loading && shelves.isNotEmpty()) item { Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = AccentGlow) } }
+        if (loading && shelves.isNotEmpty()) item { Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = MaterialTheme.colorScheme.secondary) } }
         if (!loading && shelves.isEmpty() && error == null) item { EmptyState("No shelves yet", "Pull down to refresh the music feed.") }
         if (!hasMore && shelves.isNotEmpty()) item { Text("You're all caught up", color = Muted, fontSize = 11.sp, modifier = Modifier.fillMaxWidth().padding(10.dp)) }
     }
@@ -665,18 +690,49 @@ private fun HomeScreen(
 
 @Composable
 private fun MusicCard(track: MusicTrack, liked: Boolean, downloaded: Boolean, onClick: () -> Unit, onToggleLike: () -> Unit) {
-    Column(Modifier.width(142.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+    Column(Modifier.width(160.dp)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp))) {
             Artwork(track, Modifier.fillMaxSize())
-            Box(Modifier.matchParentSize().clip(RoundedCornerShape(13.dp)).clickable(onClick = onClick))
-            IconButton(onClick = onToggleLike, modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(34.dp).background(Color(0x99000000), CircleShape)) {
-                Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Like ${track.title}", tint = if (liked) Color(0xFFFF5C8A) else Color.White, modifier = Modifier.size(19.dp))
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.24f))),
+                ).clickable(onClick = onClick),
+            )
+            IconButton(
+                onClick = onToggleLike,
+                modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).size(35.dp)
+                    .background(Color.Black.copy(alpha = 0.62f), CircleShape),
+            ) {
+                Icon(
+                    if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    "Like ${track.title}",
+                    tint = if (liked) Color(0xFFFF5C8A) else Color.White,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            FilledIconButton(
+                onClick = onClick,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(39.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ),
+            ) {
+                Icon(Icons.Default.PlayArrow, "Play ${track.title}", modifier = Modifier.size(24.dp))
             }
         }
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(9.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).clickable(onClick = onClick))
-            if (downloaded) Icon(Icons.Default.CheckCircle, "Downloaded", tint = AccentGlow, modifier = Modifier.size(15.dp))
+            Text(
+                track.title,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).clickable(onClick = onClick),
+            )
+            if (downloaded) Icon(Icons.Default.CheckCircle, "Downloaded", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp).size(15.dp))
         }
         Text(track.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -716,12 +772,12 @@ private fun SearchScreen(
             placeholder = { Text("Songs, artists, albums…", color = Muted) }, singleLine = true,
             shape = RoundedCornerShape(18.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { search() }),
-            trailingIcon = { IconButton(onClick = ::search, enabled = query.isNotBlank() && !searching) { Icon(Icons.Default.Search, "Search", tint = AccentGlow) } },
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF24406C), focusedContainerColor = Color.Black, unfocusedContainerColor = Color.Black, disabledContainerColor = Color.Black, focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = AccentGlow),
+            trailingIcon = { IconButton(onClick = ::search, enabled = query.isNotBlank() && !searching) { Icon(Icons.Default.Search, "Search", tint = MaterialTheme.colorScheme.secondary) } },
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = MaterialTheme.colorScheme.primary, unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant, focusedContainerColor = Color.Black, unfocusedContainerColor = Color.Black, disabledContainerColor = Color.Black, focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = MaterialTheme.colorScheme.secondary),
         )
         Spacer(Modifier.height(14.dp))
         when {
-            searching -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = AccentGlow) }
+            searching -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = MaterialTheme.colorScheme.secondary) }
             error != null -> EmptyState("Search couldn't finish", error ?: "Try again.")
             results.isNotEmpty() -> LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(results, key = { it.videoId }) { track -> TrackRow(track, liked = track.videoId in likedIds, downloaded = track.videoId in downloadedIds, onClick = { onPlay(track) }, onToggleLike = { onToggleLike(track) }) }
@@ -793,7 +849,7 @@ private fun LibraryScreen(
                     LinearProgressIndicator(
                         progress = progress.completed.toFloat() / progress.total.coerceAtLeast(1).toFloat(),
                         modifier = Modifier.fillMaxWidth().padding(top = 7.dp),
-                        color = AccentGlow,
+                        color = MaterialTheme.colorScheme.secondary,
                         trackColor = Color(0xFF292929),
                     )
                     Text("${progress.downloaded} downloaded · ${progress.failed} failed", color = Muted, fontSize = 11.sp)
@@ -842,7 +898,7 @@ private fun LibraryScreen(
 @Composable
 private fun LibraryCard(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
     Column(modifier.clip(RoundedCornerShape(20.dp)).background(Color.Black).clickable(onClick = onClick).padding(16.dp)) {
-        Icon(icon, null, tint = if (title == "Likes") Color(0xFFFF5C8A) else AccentGlow, modifier = Modifier.size(29.dp))
+        Icon(icon, null, tint = if (title == "Likes") Color(0xFFFF5C8A) else MaterialTheme.colorScheme.secondary, modifier = Modifier.size(29.dp))
         Spacer(Modifier.height(20.dp))
         Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Text(subtitle, color = Muted, fontSize = 11.sp)
@@ -857,7 +913,7 @@ private fun AccountScreen(modifier: Modifier, connected: Boolean, loading: Boole
         Text("Connect your YouTube Music account", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(20.dp))
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Panel).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.AccountCircle, null, tint = AccentGlow, modifier = Modifier.size(38.dp))
+            Icon(Icons.Default.AccountCircle, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(38.dp))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(if (connected) "Account connected" else "Not connected", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -934,9 +990,9 @@ private fun PlayerScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = toggleLike) { Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if (liked) "Remove from Likes" else "Add to Likes", tint = if (liked) Color(0xFFFF5C8A) else Muted, modifier = Modifier.size(27.dp)) }
             when {
-                downloaded || !track.localUri.isNullOrBlank() -> Icon(Icons.Default.CheckCircle, "Downloaded", tint = AccentGlow, modifier = Modifier.padding(horizontal = 12.dp).size(24.dp))
+                downloaded || !track.localUri.isNullOrBlank() -> Icon(Icons.Default.CheckCircle, "Downloaded", tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(horizontal = 12.dp).size(24.dp))
                 else -> IconButton(onClick = onDownload, enabled = !downloading) {
-                    if (downloading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = AccentGlow)
+                    if (downloading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.secondary)
                     else Icon(Icons.Default.Download, "Download song", tint = Muted, modifier = Modifier.size(25.dp))
                 }
             }
@@ -959,16 +1015,16 @@ private fun PlayerScreen(
                 isDraggingSlider = false
             },
             enabled = canSeek,
-            colors = SliderDefaults.colors(thumbColor = AccentGlow, activeTrackColor = Accent, inactiveTrackColor = Color(0xFF2A2A2A)),
+            colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.secondary, activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color(0xFF2A2A2A)),
         )
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(formatDuration(displayedPositionMs), color = Muted, fontSize = 11.sp)
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { commitSeek(displayedPositionMs - 10_000L) }, enabled = canSeek) {
-                Text("−10s", color = if (canSeek) AccentGlow else Muted)
+                Text("−10s", color = if (canSeek) MaterialTheme.colorScheme.secondary else Muted)
             }
             TextButton(onClick = { commitSeek(displayedPositionMs + 10_000L) }, enabled = canSeek) {
-                Text("+10s", color = if (canSeek) AccentGlow else Muted)
+                Text("+10s", color = if (canSeek) MaterialTheme.colorScheme.secondary else Muted)
             }
             Spacer(Modifier.weight(1f))
             Text(if (hasDuration) formatDuration(effectiveDurationMs) else track.duration.ifBlank { "—" }, color = Muted, fontSize = 11.sp)
@@ -976,7 +1032,7 @@ private fun PlayerScreen(
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = previous) { Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(35.dp)) }
-            FilledIconButton(onClick = toggle, enabled = !loading && error == null, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Accent)) {
+            FilledIconButton(onClick = toggle, enabled = !loading && error == null, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.primary)) {
                 if (loading) CircularProgressIndicator(Modifier.size(28.dp), color = Color.White, strokeWidth = 3.dp) else Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Color.White, modifier = Modifier.size(36.dp))
             }
             IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(35.dp)) }
@@ -992,11 +1048,11 @@ private fun TrackRow(track: MusicTrack, liked: Boolean = false, downloaded: Bool
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(vertical = 6.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Artwork(track, Modifier.size(54.dp))
+        Artwork(track, Modifier.size(58.dp))
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                if (downloaded || !track.localUri.isNullOrBlank()) Icon(Icons.Default.CheckCircle, "Downloaded", tint = AccentGlow, modifier = Modifier.padding(start = 5.dp).size(15.dp))
+                if (downloaded || !track.localUri.isNullOrBlank()) Icon(Icons.Default.CheckCircle, "Downloaded", tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(start = 5.dp).size(15.dp))
             }
             Text(track.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -1009,23 +1065,42 @@ private fun TrackRow(track: MusicTrack, liked: Boolean = false, downloaded: Bool
 
 @Composable
 private fun Artwork(track: MusicTrack, modifier: Modifier = Modifier, large: Boolean = false) {
-    Box(modifier.clip(RoundedCornerShape(if (large) 28.dp else 13.dp)).background(Brush.linearGradient(listOf(Color(0xFF087DFF), Color(0xFF06316F), Panel))), contentAlignment = Alignment.Center) {
-        val url = track.thumbnailUrl
-        if (!url.isNullOrBlank()) AsyncImage(model = url, contentDescription = "Artwork for ${track.title}", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Text("♪", color = Color.White, fontSize = if (large) 112.sp else 27.sp, fontWeight = FontWeight.Light)
+    val context = LocalContext.current
+    val url = track.thumbnailUrl
+    val imageRequest = remember(url, context) {
+        url?.takeIf(String::isNotBlank)?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .crossfade(true)
+                .size(Size.ORIGINAL)
+                .build()
+        }
+    }
+    Box(
+        modifier.clip(RoundedCornerShape(if (large) 26.dp else 15.dp))
+            .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.surfaceVariant, Color.Black))),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (imageRequest != null) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = "Artwork for ${track.title}",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Text("♪", color = MaterialTheme.colorScheme.primary, fontSize = if (large) 112.sp else 27.sp, fontWeight = FontWeight.Light)
+        }
     }
 }
 
 @Composable
-private fun MiniPlayer(track: MusicTrack, playing: Boolean, liked: Boolean, downloaded: Boolean, open: () -> Unit, toggle: () -> Unit, next: () -> Unit, toggleLike: () -> Unit) {
+private fun MiniPlayer(track: MusicTrack, playing: Boolean, liked: Boolean, open: () -> Unit, toggle: () -> Unit, next: () -> Unit, toggleLike: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp).clip(RoundedCornerShape(18.dp)).background(Color.Black).padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(onClick = open), verticalAlignment = Alignment.CenterVertically) {
             Artwork(track, Modifier.size(42.dp))
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    if (downloaded) Icon(Icons.Default.CheckCircle, "Downloaded", tint = AccentGlow, modifier = Modifier.padding(start = 4.dp).size(13.dp))
-                }
+                Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, fontSize = 13.sp)
                 Text(track.artist, color = Muted, fontSize = 11.sp, maxLines = 1)
             }
         }
