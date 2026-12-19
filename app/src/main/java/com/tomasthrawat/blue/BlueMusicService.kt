@@ -19,19 +19,17 @@ class BlueMusicService : MediaSessionService() {
     private val nextCommand = SessionCommand(ACTION_NEXT, Bundle.EMPTY)
 
     private val sessionCallback = object : MediaSession.Callback {
-        override fun onConnectAsync(
+        override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
-        ): ListenableFuture<MediaSession.ConnectionResult> {
+        ): MediaSession.ConnectionResult {
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                 .add(previousCommand)
                 .add(nextCommand)
                 .build()
-            return Futures.immediateFuture(
-                MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
-                    .setAvailableSessionCommands(commands)
-                    .build(),
-            )
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(commands)
+                .build()
         }
 
         override fun onCustomCommand(

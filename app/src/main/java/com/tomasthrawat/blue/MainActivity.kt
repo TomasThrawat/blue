@@ -988,6 +988,7 @@ private fun PlayerScreen(
             Artwork(animatedTrack, Modifier.fillMaxWidth().aspectRatio(1f), large = true)
         }
         Spacer(Modifier.height(20.dp))
+        Text(track.title, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(track.artist, color = Muted, fontSize = 14.sp, maxLines = 1)
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1033,7 +1034,8 @@ private fun PlayerScreen(
             }
             IconButton(onClick = next) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(35.dp)) }
         }
-        when { error != null -> Text(error, color = Color(0xFFFFA6A6), fontSize = 11.sp); loading -> Text("Preparing audio…", color = Muted, fontSize = 11.sp); else -> Text("Playing audio", color = Muted, fontSize = 11.sp) }
+        if (error != null) Text(error, color = Color(0xFFFFA6A6), fontSize = 11.sp)
+        else if (loading) Text("Preparing audio…", color = Muted, fontSize = 11.sp)
         Spacer(Modifier.weight(1f))
     }
 }
