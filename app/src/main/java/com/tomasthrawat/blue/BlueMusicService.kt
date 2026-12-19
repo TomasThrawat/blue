@@ -23,20 +23,18 @@ class BlueMusicService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
-            // Start with the controller-specific Media3 defaults. The deprecated
-            // one-argument builder can leave player commands unavailable, which
-            // breaks transport control interoperability.
-            val commands = MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
-                .build()
-                .availableSessionCommands
+            // Media3 1.4.1 exposes the trusted default command sets. Preserve those
+            // defaults and add only the two custom transport actions used by Blue.
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                 .buildUpon()
                 .add(previousCommand)
                 .add(nextCommand)
                 .build()
 
-            return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
-                .setAvailableSessionCommands(commands)
-                .build()
+            return MediaSession.ConnectionResult.accept(
+                sessionCommands,
+                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
+            )
         }
 
         override fun onCustomCommand(
