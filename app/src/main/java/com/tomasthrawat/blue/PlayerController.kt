@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.common.MimeTypes
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -87,7 +88,10 @@ object PlayerController {
         player?.playWhenReady = playing
     }
 
-    fun isPlaying(): Boolean = player?.isPlaying == true
+    /** True when playback is requested, including while ExoPlayer is buffering between segments. */
+    fun isPlaying(): Boolean = player?.let { it.playWhenReady && it.playbackState != Player.STATE_ENDED } == true
+
+    fun isSeekable(): Boolean = player?.isCurrentMediaItemSeekable == true
 
     fun positionMs(): Long = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
 
@@ -99,7 +103,7 @@ object PlayerController {
         val duration = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET }
         val requested = ms.coerceAtLeast(0L)
         val target = duration?.let { requested.coerceAtMost(it) } ?: requested
-        exo.seekTo(exo.currentMediaItemIndex, target)
+        exo.seekTo(target)
     }
 
     private fun streamMimeType(url: String): String? {

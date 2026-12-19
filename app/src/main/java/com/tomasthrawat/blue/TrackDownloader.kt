@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
-import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -35,59 +34,27 @@ internal data class DownloadProgress(
 )
 
 internal object TrackDownloader {
-    private const val PREFS = "blue_downloads"
-    private const val FOLDER_URI_KEY = "folder_uri"
+    private const val LEGACY_PREFS = "blue_downloads"
+    private const val LEGACY_FOLDER_URI_KEY = "folder_uri"
     private const val RANGE_CHUNK_BYTES = 1_048_576L
     private const val PARALLEL_RANGE_DOWNLOADS = 4
     private const val DOWNLOAD_BUFFER_BYTES = 64 * 1024
     private val CONTENT_RANGE = Regex("""bytes (\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
     private val httpClient by lazy { OkHttpClient() }
 
-    fun savedFolderUri(context: Context): Uri? {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(FOLDER_URI_KEY, null) ?: return null
-        return runCatching { Uri.parse(raw) }.getOrNull()
-    }
-
-    fun hasCustomFolder(context: Context): Boolean = savedFolderUri(context) != null
-
-    fun downloadFolderLabel(context: Context): String {
-        val uri = savedFolderUri(context) ?: return "App storage / downloads"
-        return DocumentFile.fromTreeUri(context, uri)?.name?.takeIf { it.isNotBlank() }
-            ?: "Custom folder"
-    }
-
-    fun saveFolderUri(context: Context, uri: Uri) {
-        try {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
-        } catch (_: Exception) { }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(FOLDER_URI_KEY, uri.toString()).apply()
-    }
-
-    fun clearFolderUri(context: Context) {
-        savedFolderUri(context)?.let { uri ->
-            try {
+    /** Releases a folder grant saved by older versions; all new downloads now use app storage. */
+    fun migrateLegacyDownloadLocation(context: Context) {
+        val preferences = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+        val legacyUri = preferences.getString(LEGACY_FOLDER_URI_KEY, null)
+        if (!legacyUri.isNullOrBlank()) {
+            runCatching {
                 context.contentResolver.releasePersistableUriPermission(
-                    uri,
+                    Uri.parse(legacyUri),
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                 )
-            } catch (_: Exception) { }
+            }
+            preferences.edit().remove(LEGACY_FOLDER_URI_KEY).apply()
         }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(FOLDER_URI_KEY).apply()
-    }
-
-    fun hasUsableFolder(context: Context): Boolean {
-        val uri = savedFolderUri(context)
-        if (uri == null) {
-            val directory = internalDownloadDirectory(context)
-            return (directory.isDirectory || directory.mkdirs()) && directory.canWrite()
-        }
-        val document = DocumentFile.fromTreeUri(context, uri) ?: return false
-        return document.exists() && document.canWrite()
     }
 
     private fun internalDownloadDirectory(context: Context): File = File(context.filesDir, "downloads")
@@ -319,48 +286,6 @@ internal object TrackDownloader {
         }
     }
 
-    private fun publishToDocumentFolder(
-        context: Context,
-        folder: DocumentFile,
-        tempFile: File,
-        fileName: String,
-        mimeType: String,
-        onCopyProgress: (Long, Long?, Long?) -> Unit,
-    ): String {
-        val stagedName = ".$fileName.part"
-        val backupName = ".$fileName.backup"
-        val staged = folder.createFile(mimeType, stagedName)
-            ?: throw IOException("Could not create a temporary file in the chosen folder.")
-        var published = false
-        try {
-            val copiedBytes = context.contentResolver.openOutputStream(staged.uri, "wt")?.use { output ->
-                copyWithProgress(tempFile, output, onCopyProgress)
-            } ?: throw IOException("Could not open the destination file.")
-            if (copiedBytes != tempFile.length()) throw IOException("The saved audio file was incomplete.")
-
-            folder.findFile(backupName)?.let { oldBackup ->
-                if (!oldBackup.delete()) throw IOException("Could not clear the previous download backup.")
-            }
-            val existing = folder.findFile(fileName)
-            val hadPrevious = existing != null
-            if (existing != null && !existing.renameTo(backupName)) {
-                throw IOException("Could not safely replace the existing audio file.")
-            }
-            if (!staged.renameTo(fileName)) {
-                if (hadPrevious) folder.findFile(backupName)?.renameTo(fileName)
-                throw IOException("Could not finish saving the audio file.")
-            }
-            val savedDocument = folder.findFile(fileName)
-                ?: throw IOException("Could not find the saved audio file.")
-            val savedUri = savedDocument.uri.toString()
-            published = true
-            folder.findFile(backupName)?.delete()
-            return savedUri
-        } finally {
-            if (!published && staged.exists()) staged.delete()
-        }
-    }
-
     private suspend fun downloadTrackInternal(
         context: Context,
         repository: MusicRepository,
@@ -402,12 +327,6 @@ internal object TrackDownloader {
             return Result.failure(error)
         }
         try {
-            val customFolderUri = savedFolderUri(context)
-            val customFolder = customFolderUri?.let { DocumentFile.fromTreeUri(context, it) }
-            if (customFolderUri != null && (customFolder == null || !customFolder.exists() || !customFolder.canWrite())) {
-                throw IOException("The selected download folder is no longer available. Choose another folder or use the default location.")
-            }
-
             val transferProgress: (Long, Long?, Long?) -> Unit = { downloaded, total, remaining ->
                 emit("Downloading", downloaded, total, remaining)
             }
@@ -446,10 +365,10 @@ internal object TrackDownloader {
                 }
             }
             if (!transferComplete) throw lastTransferError ?: IOException("Audio download failed.")
-            val (extension, outputMimeType) = when {
-                resolvedMimeType.orEmpty().contains("webm", ignoreCase = true) -> ".webm" to "audio/webm"
-                resolvedMimeType.orEmpty().contains("mpeg", ignoreCase = true) -> ".mp3" to "audio/mpeg"
-                else -> ".m4a" to "audio/mp4"
+            val extension = when {
+                resolvedMimeType.orEmpty().contains("webm", ignoreCase = true) -> ".webm"
+                resolvedMimeType.orEmpty().contains("mpeg", ignoreCase = true) -> ".mp3"
+                else -> ".m4a"
             }
             val fileName = "${sanitize(track.artist)} - ${sanitize(track.title)}$extension"
 
@@ -457,11 +376,7 @@ internal object TrackDownloader {
             val copyProgress: (Long, Long?, Long?) -> Unit = { copied, total, remaining ->
                 emit("Saving to download location", copied, total, remaining)
             }
-            val savedUri = if (customFolder != null) {
-                publishToDocumentFolder(context, customFolder, tempFile, fileName, outputMimeType, copyProgress)
-            } else {
-                publishToInternalFolder(context, tempFile, fileName, copyProgress)
-            }
+            val savedUri = publishToInternalFolder(context, tempFile, fileName, copyProgress)
             emit(
                 status = "Completed",
                 downloaded = tempFile.length(),

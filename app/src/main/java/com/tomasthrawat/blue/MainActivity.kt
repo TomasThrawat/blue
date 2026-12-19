@@ -40,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -75,7 +76,6 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.documentfile.provider.DocumentFile
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -148,13 +148,18 @@ private fun BlueApp() {
     var playerError by remember { mutableStateOf<String?>(null) }
     var playerPositionMs by remember { mutableStateOf(0L) }
     var playerDurationMs by remember { mutableStateOf(0L) }
+    var playerSeekable by remember { mutableStateOf(false) }
     var downloadingTrackId by remember { mutableStateOf<String?>(null) }
     var likesDownloadProgress by remember { mutableStateOf<DownloadBatchProgress?>(null) }
-    var downloadLocationRevision by remember { mutableIntStateOf(0) }
-    val downloadLocationLabel = remember(downloadLocationRevision) { TrackDownloader.downloadFolderLabel(context) }
-    val hasCustomDownloadLocation = remember(downloadLocationRevision) { TrackDownloader.hasCustomFolder(context) }
     var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val currentTrack = currentQueue.getOrNull(currentIndex)
+    val downloadedIds = remember(downloadedTracks) {
+        downloadedTracks.filter { !it.localUri.isNullOrBlank() }.mapTo(linkedSetOf()) { it.videoId }
+    }
+    val pendingLikedTracks = remember(likedTracks, downloadedIds) {
+        likedTracks.filterNot { it.videoId in downloadedIds }
+    }
+    val hasCurrentTrack by rememberUpdatedState(currentTrack != null)
 
     fun toggleLike(track: MusicTrack) {
         likedTracks = LocalMusicStore.toggleLike(context, track)
@@ -254,29 +259,9 @@ private fun BlueApp() {
         if (imported.isNotEmpty()) downloadedTracks = LocalMusicStore.addLocalAudio(context, imported)
     }
 
-    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            TrackDownloader.saveFolderUri(context, uri)
-            downloadLocationRevision++
-            Toast.makeText(context, "Download folder updated.", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(context, "No folder was chosen.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    fun chooseDownloadFolder() {
-        folderPicker.launch(null)
-    }
-
-    fun useDefaultDownloadFolder() {
-        TrackDownloader.clearFolderUri(context)
-        downloadLocationRevision++
-        Toast.makeText(context, "Using Blue's internal downloads folder.", Toast.LENGTH_SHORT).show()
-    }
-
     fun downloadTrack(track: MusicTrack) {
-        if (!track.localUri.isNullOrBlank()) {
-            Toast.makeText(context, "This file is already on your device.", Toast.LENGTH_SHORT).show()
+        if (track.videoId in downloadedIds || !track.localUri.isNullOrBlank()) {
+            Toast.makeText(context, "Already downloaded.", Toast.LENGTH_SHORT).show()
             return
         }
         if (downloadingTrackId != null || likesDownloadProgress != null) return
@@ -300,6 +285,9 @@ private fun BlueApp() {
                                 context,
                                 listOf(track.copy(localUri = savedUri)),
                             )
+                            currentQueue = currentQueue.map { queued ->
+                                if (queued.videoId == track.videoId) queued.copy(localUri = savedUri) else queued
+                            }
                             "Saved \"${track.title}\""
                         },
                         { it.message ?: "Download failed." },
@@ -311,8 +299,12 @@ private fun BlueApp() {
     }
 
     fun downloadAllLikes() {
-        val tracksToDownload = likedTracks
-        if (tracksToDownload.isEmpty() || likesDownloadProgress != null || downloadingTrackId != null) return
+        val tracksToDownload = pendingLikedTracks
+        if (tracksToDownload.isEmpty()) {
+            Toast.makeText(context, "All liked songs are already downloaded.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (likesDownloadProgress != null || downloadingTrackId != null) return
         runWithNotificationPermission {
             scope.launch {
                 likesDownloadProgress = DownloadBatchProgress(0, tracksToDownload.size, 0, 0)
@@ -326,6 +318,9 @@ private fun BlueApp() {
                                     context,
                                     listOf(progress.track.copy(localUri = progress.savedUri)),
                                 )
+                                currentQueue = currentQueue.map { queued ->
+                                    if (queued.videoId == progress.track.videoId) queued.copy(localUri = progress.savedUri) else queued
+                                }
                             }
                             likesDownloadProgress = DownloadBatchProgress(
                                 completed = progress.completedTracks + progress.failedTracks,
@@ -356,8 +351,13 @@ private fun BlueApp() {
 
     fun playQueue(tracks: List<MusicTrack>, selected: MusicTrack) {
         if (tracks.isEmpty()) return
-        currentQueue = tracks
-        currentIndex = tracks.indexOfFirst { it.videoId == selected.videoId }.coerceAtLeast(0)
+        val localById = downloadedTracks.associateBy { it.videoId }
+        val playableQueue = tracks.map { track ->
+            val local = localById[track.videoId]?.localUri?.takeIf(String::isNotBlank)
+            if (local != null) track.copy(localUri = local) else track
+        }
+        currentQueue = playableQueue
+        currentIndex = playableQueue.indexOfFirst { it.videoId == selected.videoId }.coerceAtLeast(0)
         playerError = null
         expandedPlayer = true
     }
@@ -372,6 +372,7 @@ private fun BlueApp() {
     }
 
     LaunchedEffect(Unit) {
+        TrackDownloader.migrateLegacyDownloadLocation(context.applicationContext)
         repository.restoreSession()
         accountConnected = repository.hasSession()
         loadHomeMusic(refresh = true)
@@ -382,6 +383,7 @@ private fun BlueApp() {
         val track = currentTrack
         playerPositionMs = 0L
         playerDurationMs = 0L
+        playerSeekable = false
         playerError = null
         if (track == null) {
             PlayerController.stop()
@@ -406,13 +408,14 @@ private fun BlueApp() {
 
     LaunchedEffect(Unit) {
         while (true) {
-            val hasTrack = currentTrack != null
-            if (hasTrack) {
+            // Read the latest track flag; a Unit-keyed effect must not capture the initial null track.
+            if (hasCurrentTrack) {
                 playerPositionMs = PlayerController.positionMs()
                 playerDurationMs = PlayerController.durationMs()
+                playerSeekable = PlayerController.isSeekable()
                 playing = PlayerController.isPlaying()
             }
-            delay(if (playing) 100L else 300L)
+            delay(100L)
         }
     }
 
@@ -450,6 +453,7 @@ private fun BlueApp() {
                                 track = miniTrack,
                                 playing = playing,
                                 liked = likedTracks.any { it.videoId == miniTrack.videoId },
+                                downloaded = miniTrack.videoId in downloadedIds || !miniTrack.localUri.isNullOrBlank(),
                                 open = { expandedPlayer = true },
                                 toggle = ::togglePlayback,
                                 next = ::nextTrack,
@@ -494,6 +498,7 @@ private fun BlueApp() {
                     0 -> HomeScreen(
                         modifier = Modifier.padding(padding), shelves = homeShelves,
                         likedIds = likedTracks.mapTo(hashSetOf()) { it.videoId },
+                        downloadedIds = downloadedIds,
                         loading = homeLoading, refreshing = homeRefreshing, error = homeError,
                         hasMore = !homeContinuation.isNullOrBlank(),
                         onRefresh = { loadHomeMusic(refresh = true) },
@@ -504,6 +509,7 @@ private fun BlueApp() {
                     1 -> SearchScreen(
                         modifier = Modifier.padding(padding), repository = repository,
                         likedIds = likedTracks.mapTo(hashSetOf()) { it.videoId },
+                        downloadedIds = downloadedIds,
                         onToggleLike = ::toggleLike,
                         onPlay = { track -> playQueue(listOf(track), track) },
                     )
@@ -511,10 +517,8 @@ private fun BlueApp() {
                         modifier = Modifier.padding(padding), section = librarySection,
                         likes = likedTracks, downloads = downloadedTracks,
                         likesDownloadProgress = likesDownloadProgress,
-                        downloadLocationLabel = downloadLocationLabel,
-                        hasCustomDownloadLocation = hasCustomDownloadLocation,
-                        onChooseDownloadLocation = ::chooseDownloadFolder,
-                        onUseDefaultDownloadLocation = ::useDefaultDownloadFolder,
+                        downloadedIds = downloadedIds,
+                        downloadableLikesCount = pendingLikedTracks.size,
                         onOpenLikes = { librarySection = 1 },
                         onOpenDownloads = { librarySection = 2 },
                         onBack = { librarySection = 0 },
@@ -556,7 +560,9 @@ private fun BlueApp() {
                     error = playerError,
                     positionMs = playerPositionMs,
                     durationMs = playerDurationMs,
+                    seekable = playerSeekable,
                     liked = likedTracks.any { it.videoId == currentTrack.videoId },
+                    downloaded = currentTrack.videoId in downloadedIds || !currentTrack.localUri.isNullOrBlank(),
                     downloading = downloadingTrackId == currentTrack.videoId,
                     close = { scope.launch { playerSheetState.hide(); expandedPlayer = false } },
                     toggle = ::togglePlayback,
@@ -578,6 +584,7 @@ private fun HomeScreen(
     modifier: Modifier,
     shelves: List<MusicShelf>,
     likedIds: Set<String>,
+    downloadedIds: Set<String>,
     loading: Boolean,
     refreshing: Boolean,
     error: String?,
@@ -642,6 +649,7 @@ private fun HomeScreen(
                         MusicCard(
                             track = track,
                             liked = track.videoId in likedIds,
+                            downloaded = track.videoId in downloadedIds,
                             onClick = { onPlay(shelf, track) },
                             onToggleLike = { onToggleLike(track) },
                         )
@@ -656,7 +664,7 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun MusicCard(track: MusicTrack, liked: Boolean, onClick: () -> Unit, onToggleLike: () -> Unit) {
+private fun MusicCard(track: MusicTrack, liked: Boolean, downloaded: Boolean, onClick: () -> Unit, onToggleLike: () -> Unit) {
     Column(Modifier.width(142.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             Artwork(track, Modifier.fillMaxSize())
@@ -666,7 +674,10 @@ private fun MusicCard(track: MusicTrack, liked: Boolean, onClick: () -> Unit, on
             }
         }
         Spacer(Modifier.height(7.dp))
-        Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable(onClick = onClick))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).clickable(onClick = onClick))
+            if (downloaded) Icon(Icons.Default.CheckCircle, "Downloaded", tint = AccentGlow, modifier = Modifier.size(15.dp))
+        }
         Text(track.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -676,6 +687,7 @@ private fun SearchScreen(
     modifier: Modifier,
     repository: MusicRepository,
     likedIds: Set<String>,
+    downloadedIds: Set<String>,
     onToggleLike: (MusicTrack) -> Unit,
     onPlay: (MusicTrack) -> Unit,
 ) {
@@ -712,7 +724,7 @@ private fun SearchScreen(
             searching -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = AccentGlow) }
             error != null -> EmptyState("Search couldn't finish", error ?: "Try again.")
             results.isNotEmpty() -> LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(results, key = { it.videoId }) { track -> TrackRow(track, liked = track.videoId in likedIds, onClick = { onPlay(track) }, onToggleLike = { onToggleLike(track) }) }
+                items(results, key = { it.videoId }) { track -> TrackRow(track, liked = track.videoId in likedIds, downloaded = track.videoId in downloadedIds, onClick = { onPlay(track) }, onToggleLike = { onToggleLike(track) }) }
             }
             searched -> EmptyState("No songs found", "Try another title or artist.")
             else -> EmptyState("Search your next favourite", "Tap the heart to save songs to Likes.")
@@ -727,10 +739,8 @@ private fun LibraryScreen(
     likes: List<MusicTrack>,
     downloads: List<MusicTrack>,
     likesDownloadProgress: DownloadBatchProgress?,
-    downloadLocationLabel: String,
-    hasCustomDownloadLocation: Boolean,
-    onChooseDownloadLocation: () -> Unit,
-    onUseDefaultDownloadLocation: () -> Unit,
+    downloadedIds: Set<String>,
+    downloadableLikesCount: Int,
     onOpenLikes: () -> Unit,
     onOpenDownloads: () -> Unit,
     onBack: () -> Unit,
@@ -754,22 +764,6 @@ private fun LibraryScreen(
                 LibraryCard("Downloaded", "${downloads.size} files", Icons.Default.Download, Modifier.weight(1f), onOpenDownloads)
             }
             Spacer(Modifier.height(16.dp))
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Download location", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text(downloadLocationLabel, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        if (hasCustomDownloadLocation) "Custom folder" else "MetroList-style internal storage",
-                        color = Muted,
-                        fontSize = 10.sp,
-                    )
-                }
-                TextButton(onClick = onChooseDownloadLocation) { Text("Change") }
-                if (hasCustomDownloadLocation) TextButton(onClick = onUseDefaultDownloadLocation) { Text("Default") }
-            }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
@@ -785,12 +779,14 @@ private fun LibraryScreen(
                 Text("Choose audio files already on your device. Long-press a file to remove it from this list.", color = Muted, fontSize = 11.sp)
             } else if (section == 1 && likes.isNotEmpty()) {
                 val progress = likesDownloadProgress
-                Button(onClick = onDownloadAllLikes, enabled = progress == null, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = onDownloadAllLikes, enabled = progress == null && downloadableLikesCount > 0, modifier = Modifier.fillMaxWidth()) {
                     if (progress != null) {
                         CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
                         Spacer(Modifier.width(8.dp)); Text("Processed ${progress.completed} of ${progress.total} songs")
+                    } else if (downloadableLikesCount == 0) {
+                        Icon(Icons.Default.CheckCircle, null); Spacer(Modifier.width(8.dp)); Text("All liked songs downloaded")
                     } else {
-                        Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Download all liked songs")
+                        Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Download $downloadableLikesCount remaining songs")
                     }
                 }
                 if (progress != null) {
@@ -811,7 +807,7 @@ private fun LibraryScreen(
                         )
                     }
                 } else {
-                    Text("Saves every liked song to your chosen folder in one go.", color = Muted, fontSize = 11.sp)
+                    Text("Already downloaded songs are skipped automatically.", color = Muted, fontSize = 11.sp)
                 }
             }
             val tracks = if (section == 1) likes else downloads
@@ -820,7 +816,7 @@ private fun LibraryScreen(
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(3.dp), contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp)) {
                     items(tracks, key = { it.videoId }) { track ->
-                        TrackRow(track, liked = section == 1, onClick = { if (section == 1) onPlayLikes(track) else onPlayDownloads(track) }, onToggleLike = if (section == 1) ({ onRemoveLike(track) }) else null, onLongClick = { pendingDelete = track })
+                        TrackRow(track, liked = section == 1, downloaded = section == 2 || track.videoId in downloadedIds, onClick = { if (section == 1) onPlayLikes(track) else onPlayDownloads(track) }, onToggleLike = if (section == 1) ({ onRemoveLike(track) }) else null, onLongClick = { pendingDelete = track })
                     }
                 }
             }
@@ -882,8 +878,8 @@ private fun AccountScreen(modifier: Modifier, connected: Boolean, loading: Boole
 
 @Composable
 private fun PlayerScreen(
-    track: MusicTrack, playing: Boolean, loading: Boolean, error: String?, positionMs: Long, durationMs: Long,
-    liked: Boolean, downloading: Boolean, close: () -> Unit, toggle: () -> Unit, previous: () -> Unit, next: () -> Unit,
+    track: MusicTrack, playing: Boolean, loading: Boolean, error: String?, positionMs: Long, durationMs: Long, seekable: Boolean,
+    liked: Boolean, downloaded: Boolean, downloading: Boolean, close: () -> Unit, toggle: () -> Unit, previous: () -> Unit, next: () -> Unit,
     toggleLike: () -> Unit, onDownload: () -> Unit, onSeek: (Long) -> Unit, modifier: Modifier = Modifier,
 ) {
     var sliderPosition by remember(track.videoId) { mutableFloatStateOf(0f) }
@@ -891,6 +887,7 @@ private fun PlayerScreen(
     var pendingSeekMs by remember(track.videoId) { mutableStateOf<Long?>(null) }
     val effectiveDurationMs = durationMs.takeIf { it > 0L } ?: parseTrackDurationMs(track.duration) ?: 0L
     val hasDuration = effectiveDurationMs > 0L
+    val canSeek = hasDuration && seekable
     val latestPositionMs by rememberUpdatedState(positionMs)
 
     LaunchedEffect(track.videoId, pendingSeekMs) {
@@ -910,7 +907,7 @@ private fun PlayerScreen(
     }.coerceIn(0L, effectiveDurationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
 
     fun commitSeek(targetMs: Long) {
-        if (!hasDuration) return
+        if (!canSeek) return
         val target = targetMs.coerceIn(0L, effectiveDurationMs)
         pendingSeekMs = target
         onSeek(target)
@@ -936,8 +933,9 @@ private fun PlayerScreen(
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = toggleLike) { Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if (liked) "Remove from Likes" else "Add to Likes", tint = if (liked) Color(0xFFFF5C8A) else Muted, modifier = Modifier.size(27.dp)) }
-            if (track.localUri.isNullOrBlank()) {
-                IconButton(onClick = onDownload, enabled = !downloading) {
+            when {
+                downloaded || !track.localUri.isNullOrBlank() -> Icon(Icons.Default.CheckCircle, "Downloaded", tint = AccentGlow, modifier = Modifier.padding(horizontal = 12.dp).size(24.dp))
+                else -> IconButton(onClick = onDownload, enabled = !downloading) {
                     if (downloading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = AccentGlow)
                     else Icon(Icons.Default.Download, "Download song", tint = Muted, modifier = Modifier.size(25.dp))
                 }
@@ -948,29 +946,29 @@ private fun PlayerScreen(
                 (displayedPositionMs.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
             } else 0f,
             onValueChange = { value ->
-                if (hasDuration) {
+                if (canSeek) {
                     sliderPosition = value.coerceIn(0f, 1f)
                     isDraggingSlider = true
                 }
             },
             onValueChangeFinished = {
-                if (isDraggingSlider && hasDuration) {
+                if (isDraggingSlider && canSeek) {
                     val targetMs = (sliderPosition.coerceIn(0f, 1f) * effectiveDurationMs).toLong().coerceIn(0L, effectiveDurationMs)
                     commitSeek(targetMs)
                 }
                 isDraggingSlider = false
             },
-            enabled = hasDuration,
+            enabled = canSeek,
             colors = SliderDefaults.colors(thumbColor = AccentGlow, activeTrackColor = Accent, inactiveTrackColor = Color(0xFF2A2A2A)),
         )
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(formatDuration(displayedPositionMs), color = Muted, fontSize = 11.sp)
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = { commitSeek(displayedPositionMs - 10_000L) }, enabled = hasDuration) {
-                Text("−10s", color = if (hasDuration) AccentGlow else Muted)
+            TextButton(onClick = { commitSeek(displayedPositionMs - 10_000L) }, enabled = canSeek) {
+                Text("−10s", color = if (canSeek) AccentGlow else Muted)
             }
-            TextButton(onClick = { commitSeek(displayedPositionMs + 10_000L) }, enabled = hasDuration) {
-                Text("+10s", color = if (hasDuration) AccentGlow else Muted)
+            TextButton(onClick = { commitSeek(displayedPositionMs + 10_000L) }, enabled = canSeek) {
+                Text("+10s", color = if (canSeek) AccentGlow else Muted)
             }
             Spacer(Modifier.weight(1f))
             Text(if (hasDuration) formatDuration(effectiveDurationMs) else track.duration.ifBlank { "—" }, color = Muted, fontSize = 11.sp)
@@ -989,14 +987,17 @@ private fun PlayerScreen(
 }
 
 @Composable
-private fun TrackRow(track: MusicTrack, liked: Boolean = false, onClick: () -> Unit, onToggleLike: (() -> Unit)? = null, onLongClick: (() -> Unit)? = null) {
+private fun TrackRow(track: MusicTrack, liked: Boolean = false, downloaded: Boolean = false, onClick: () -> Unit, onToggleLike: (() -> Unit)? = null, onLongClick: (() -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(vertical = 6.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Artwork(track, Modifier.size(54.dp))
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (downloaded || !track.localUri.isNullOrBlank()) Icon(Icons.Default.CheckCircle, "Downloaded", tint = AccentGlow, modifier = Modifier.padding(start = 5.dp).size(15.dp))
+            }
             Text(track.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(track.duration, color = Muted, fontSize = 11.sp)
@@ -1016,12 +1017,15 @@ private fun Artwork(track: MusicTrack, modifier: Modifier = Modifier, large: Boo
 }
 
 @Composable
-private fun MiniPlayer(track: MusicTrack, playing: Boolean, liked: Boolean, open: () -> Unit, toggle: () -> Unit, next: () -> Unit, toggleLike: () -> Unit) {
+private fun MiniPlayer(track: MusicTrack, playing: Boolean, liked: Boolean, downloaded: Boolean, open: () -> Unit, toggle: () -> Unit, next: () -> Unit, toggleLike: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp).clip(RoundedCornerShape(18.dp)).background(Color.Black).padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(onClick = open), verticalAlignment = Alignment.CenterVertically) {
             Artwork(track, Modifier.size(42.dp))
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, fontSize = 13.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(track.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    if (downloaded) Icon(Icons.Default.CheckCircle, "Downloaded", tint = AccentGlow, modifier = Modifier.padding(start = 4.dp).size(13.dp))
+                }
                 Text(track.artist, color = Muted, fontSize = 11.sp, maxLines = 1)
             }
         }
