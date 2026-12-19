@@ -15,6 +15,21 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 
 object PlayerController {
     private var player: ExoPlayer? = null
+    @Volatile private var previousQueueAction: (() -> Unit)? = null
+    @Volatile private var nextQueueAction: (() -> Unit)? = null
+
+    fun setQueueNavigation(previous: () -> Unit, next: () -> Unit) {
+        previousQueueAction = previous
+        nextQueueAction = next
+    }
+
+    fun clearQueueNavigation() {
+        previousQueueAction = null
+        nextQueueAction = null
+    }
+
+    internal fun skipPreviousFromNotification() { previousQueueAction?.invoke() }
+    internal fun skipNextFromNotification() { nextQueueAction?.invoke() }
 
     internal fun sharedPlayer(context: Context): ExoPlayer = ensurePlayer(context)
 

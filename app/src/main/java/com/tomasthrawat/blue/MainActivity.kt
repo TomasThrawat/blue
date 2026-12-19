@@ -364,6 +364,7 @@ private fun BlueApp() {
 
     fun nextTrack() { if (currentQueue.size > 1) currentIndex = (currentIndex + 1) % currentQueue.size }
     fun previousTrack() { if (currentQueue.size > 1) currentIndex = (currentIndex - 1 + currentQueue.size) % currentQueue.size }
+    SideEffect { PlayerController.setQueueNavigation(::previousTrack, ::nextTrack) }
     fun togglePlayback() {
         if (currentTrack != null && !playerLoading && playerError == null) {
             PlayerController.setPlaying(!PlayerController.isPlaying())
@@ -420,7 +421,10 @@ private fun BlueApp() {
     }
 
     DisposableEffect(repository) {
-        onDispose { repository.close() }
+        onDispose {
+            PlayerController.clearQueueNavigation()
+            repository.close()
+        }
     }
 
     val baseColors = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -493,7 +497,7 @@ private fun BlueApp() {
                                     }
                                 },
                                 icon = { Icon(icon, contentDescription = names[index]) },
-                                label = { Text(names[index], fontSize = 10.sp) },
+                                alwaysShowLabel = false,
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -572,7 +576,7 @@ private fun BlueApp() {
                 contentColor = Color.White,
                 scrimColor = Color.Black.copy(alpha = 0.78f),
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                dragHandle = { BottomSheetDefaults.DragHandle() },
+                dragHandle = null,
             ) {
                 PlayerScreen(
                     track = currentTrack,
@@ -984,7 +988,6 @@ private fun PlayerScreen(
             Artwork(animatedTrack, Modifier.fillMaxWidth().aspectRatio(1f), large = true)
         }
         Spacer(Modifier.height(20.dp))
-        Text(track.title, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(track.artist, color = Muted, fontSize = 14.sp, maxLines = 1)
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1019,13 +1022,6 @@ private fun PlayerScreen(
         )
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(formatDuration(displayedPositionMs), color = Muted, fontSize = 11.sp)
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { commitSeek(displayedPositionMs - 10_000L) }, enabled = canSeek) {
-                Text("−10s", color = if (canSeek) MaterialTheme.colorScheme.secondary else Muted)
-            }
-            TextButton(onClick = { commitSeek(displayedPositionMs + 10_000L) }, enabled = canSeek) {
-                Text("+10s", color = if (canSeek) MaterialTheme.colorScheme.secondary else Muted)
-            }
             Spacer(Modifier.weight(1f))
             Text(if (hasDuration) formatDuration(effectiveDurationMs) else track.duration.ifBlank { "—" }, color = Muted, fontSize = 11.sp)
         }
@@ -1063,12 +1059,35 @@ private fun TrackRow(track: MusicTrack, liked: Boolean = false, downloaded: Bool
     }
 }
 
+private fun highResolutionArtworkUrl(url: String): String {
+    val sizedGoogleImage = url.replace(
+        Regex("=w\\d+-h\\d+(?:-[^?&]*)?"),
+        "=w1200-h1200-l90-rj",
+    )
+    if (sizedGoogleImage != url) return sizedGoogleImage
+    if (url.contains("googleusercontent.com") || url.contains("ggpht.com")) {
+        return if ('?' in url) url else "$url=w1200-h1200-l90-rj"
+    }
+    if (url.contains("i.ytimg.com") || url.contains("img.youtube.com")) {
+        return url.replace(
+            Regex("/(?:default|mqdefault|hqdefault|sddefault)\\.jpg(?=\\?|$)"),
+            "/maxresdefault.jpg",
+        )
+    }
+    return url
+}
+
 @Composable
 private fun Artwork(track: MusicTrack, modifier: Modifier = Modifier, large: Boolean = false) {
     val context = LocalContext.current
-    val url = track.thumbnailUrl
-    val imageRequest = remember(url, context) {
-        url?.takeIf(String::isNotBlank)?.let {
+    var useOriginalArtwork by remember(track.videoId) { mutableStateOf(false) }
+    val originalUrl = track.thumbnailUrl
+    val highResolutionUrl = remember(originalUrl, track.videoId) {
+        originalUrl?.takeIf(String::isNotBlank)?.let { highResolutionArtworkUrl(it) }
+    }
+    val imageUrl = if (useOriginalArtwork) originalUrl else highResolutionUrl
+    val imageRequest = remember(imageUrl, context) {
+        imageUrl?.takeIf(String::isNotBlank)?.let {
             ImageRequest.Builder(context)
                 .data(it)
                 .crossfade(true)
@@ -1087,6 +1106,9 @@ private fun Artwork(track: MusicTrack, modifier: Modifier = Modifier, large: Boo
                 contentDescription = "Artwork for ${track.title}",
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
+                onError = {
+                    if (!useOriginalArtwork && highResolutionUrl != originalUrl) useOriginalArtwork = true
+                },
             )
         } else {
             Text("♪", color = MaterialTheme.colorScheme.primary, fontSize = if (large) 112.sp else 27.sp, fontWeight = FontWeight.Light)
