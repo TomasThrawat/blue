@@ -23,11 +23,18 @@ class BlueMusicService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
-            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+            // Start with the controller-specific Media3 defaults. The deprecated
+            // one-argument builder can leave player commands unavailable, which
+            // breaks transport control interoperability.
+            val commands = MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                .build()
+                .availableSessionCommands
+                .buildUpon()
                 .add(previousCommand)
                 .add(nextCommand)
                 .build()
-            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                 .setAvailableSessionCommands(commands)
                 .build()
         }
