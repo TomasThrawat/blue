@@ -105,6 +105,7 @@ private data class DownloadBatchProgress(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashDiagnostics.initialize(applicationContext)
         request60HzWindowMode()
         window.statusBarColor = android.graphics.Color.BLACK
         window.navigationBarColor = android.graphics.Color.BLACK
@@ -402,6 +403,7 @@ private fun BlueApp() {
             }
             playing = true
         } catch (error: Exception) {
+            CrashDiagnostics.recordPlaybackFailure(error)
             playerError = error.message ?: "Couldn't play this song."
             playing = false
         } finally { playerLoading = false }
@@ -564,6 +566,7 @@ private fun BlueApp() {
                         loading = libraryLoading, status = accountStatus,
                         onRefresh = ::loadLikedMusic,
                         onConnect = { loginLauncher.launch(Intent(context, AccountLoginActivity::class.java)) },
+                        onShareDiagnostics = { CrashDiagnostics.share(context) },
                     )
                 }
             }
@@ -978,7 +981,10 @@ private fun LibraryCard(title: String, subtitle: String, icon: androidx.compose.
 }
 
 @Composable
-private fun AccountScreen(modifier: Modifier, connected: Boolean, loading: Boolean, status: String, onRefresh: () -> Unit, onConnect: () -> Unit) {
+private fun AccountScreen(
+    modifier: Modifier, connected: Boolean, loading: Boolean, status: String,
+    onRefresh: () -> Unit, onConnect: () -> Unit, onShareDiagnostics: () -> Unit,
+) {
     Column(modifier.fillMaxSize().padding(horizontal = 19.dp)) {
         Spacer(Modifier.height(22.dp))
         Text("Account", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.Bold)
@@ -1000,6 +1006,10 @@ private fun AccountScreen(modifier: Modifier, connected: Boolean, loading: Boole
             }
         } else {
             Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Link, null); Spacer(Modifier.width(8.dp)); Text("Sign in") }
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = onShareDiagnostics, modifier = Modifier.fillMaxWidth()) {
+            Text("Share diagnostic report")
         }
     }
 }

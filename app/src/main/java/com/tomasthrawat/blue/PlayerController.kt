@@ -7,6 +7,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.MimeTypes
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -56,6 +57,18 @@ object PlayerController {
                     true,
                 )
                 exo.setHandleAudioBecomingNoisy(true)
+                exo.addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        CrashDiagnostics.recordEvent("ExoPlayer state changed: ${playbackStateName(playbackState)}")
+                    }
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        CrashDiagnostics.recordEvent("ExoPlayer isPlaying=$isPlaying")
+                    }
+                    override fun onPlayerError(error: PlaybackException) {
+                        CrashDiagnostics.recordPlayerError(error)
+                    }
+                })
+                CrashDiagnostics.recordEvent("ExoPlayer instance created")
                 player = exo
             }
     }
@@ -69,6 +82,7 @@ object PlayerController {
         artworkUrl: String?,
     ) {
         require(url.startsWith("https://")) { "The audio stream URL must use HTTPS." }
+        CrashDiagnostics.recordEvent("Starting remote playback: title=$title")
         val exo = ensurePlayer(context)
         ensurePlaybackService(context)
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -93,6 +107,7 @@ object PlayerController {
     }
 
     suspend fun playLocal(context: Context, uri: android.net.Uri, title: String, artist: String, artworkUrl: String?) {
+        CrashDiagnostics.recordEvent("Starting local playback: title=$title")
         val exo = ensurePlayer(context)
         ensurePlaybackService(context)
         val item = MediaItem.Builder()
@@ -130,6 +145,14 @@ object PlayerController {
         val requested = ms.coerceAtLeast(0L)
         val target = duration?.let { requested.coerceAtMost(it) } ?: requested
         exo.seekTo(target)
+    }
+
+    private fun playbackStateName(state: Int): String = when (state) {
+        Player.STATE_IDLE -> "IDLE"
+        Player.STATE_BUFFERING -> "BUFFERING"
+        Player.STATE_READY -> "READY"
+        Player.STATE_ENDED -> "ENDED"
+        else -> "UNKNOWN($state)"
     }
 
     private fun streamMimeType(url: String): String? {
