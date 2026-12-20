@@ -754,16 +754,64 @@ private fun SearchScreen(
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
     var searched by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var loadMoreError by remember { mutableStateOf<String?>(null) }
+    var submittedQuery by remember { mutableStateOf("") }
+    var continuation by remember { mutableStateOf<String?>(null) }
+    var loadedContinuations by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+
+    fun loadNextPage() {
+        val token = continuation ?: return
+        if (loadingMore || searching || token in loadedContinuations || submittedQuery.isBlank()) return
+        loadedContinuations = loadedContinuations + token
+        scope.launch {
+            loadingMore = true
+            loadMoreError = null
+            try {
+                val page = repository.searchSongs(submittedQuery, token)
+                results = (results + page.tracks).distinctBy { it.videoId }
+                continuation = page.continuation?.takeIf { it !in loadedContinuations }
+            } catch (failure: Exception) {
+                loadMoreError = failure.message ?: "Couldn't load more search results."
+            } finally {
+                loadingMore = false
+            }
+        }
+    }
+
     fun search() {
         if (query.isBlank() || searching) return
+        val requestedQuery = query.trim()
         scope.launch {
-            searching = true; searched = true; error = null; results = emptyList()
-            try { results = repository.searchSongs(query.trim()) }
-            catch (failure: Exception) { error = failure.message ?: "Music search failed." }
-            finally { searching = false }
+            searching = true
+            searched = true
+            submittedQuery = requestedQuery
+            error = null
+            loadMoreError = null
+            results = emptyList()
+            continuation = null
+            loadedContinuations = emptySet()
+            try {
+                val page = repository.searchSongs(requestedQuery)
+                results = page.tracks
+                continuation = page.continuation
+            } catch (failure: Exception) {
+                error = failure.message ?: "Music search failed."
+            } finally {
+                searching = false
+            }
+        }
+    }
+
+    LaunchedEffect(listState, submittedQuery) {
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        }.collectLatest { lastVisible ->
+            if (results.isNotEmpty() && lastVisible >= results.size - 5) loadNextPage()
         }
     }
     Column(modifier.fillMaxSize().padding(horizontal = 19.dp)) {
@@ -783,8 +831,28 @@ private fun SearchScreen(
         when {
             searching -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = MaterialTheme.colorScheme.secondary) }
             error != null -> EmptyState("Search couldn't finish", error ?: "Try again.")
-            results.isNotEmpty() -> LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(results, key = { it.videoId }) { track -> TrackRow(track, liked = track.videoId in likedIds, downloaded = track.videoId in downloadedIds, onClick = { onPlay(track) }, onToggleLike = { onToggleLike(track) }) }
+            results.isNotEmpty() -> Column(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(results, key = { it.videoId }) { track ->
+                        TrackRow(track, liked = track.videoId in likedIds, downloaded = track.videoId in downloadedIds, onClick = { onPlay(track) }, onToggleLike = { onToggleLike(track) })
+                    }
+                    if (loadingMore) {
+                        item(key = "search-loading-more") {
+                            Box(Modifier.fillMaxWidth().padding(18.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.secondary)
+                            }
+                        }
+                    }
+                }
+                if (loadMoreError != null) {
+                    TextButton(onClick = ::loadNextPage, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                        Text("Couldn't load more. Tap to retry.", color = MaterialTheme.colorScheme.secondary)
+                    }
+                }
             }
             searched -> EmptyState("No songs found", "Try another title or artist.")
             else -> EmptyState("Search your next favourite", "Tap the heart to save songs to Likes.")

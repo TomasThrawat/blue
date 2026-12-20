@@ -1,7 +1,7 @@
 package com.tomasthrawat.blue
 
-import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -12,18 +12,9 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
-import androidx.core.content.ContextCompat
-import com.google.common.util.concurrent.ListenableFuture
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlin.coroutines.suspendCoroutine
 
 object PlayerController {
     private var player: ExoPlayer? = null
-    private var mediaController: MediaController? = null
-    private var mediaControllerFuture: ListenableFuture<MediaController>? = null
     @Volatile private var previousQueueAction: (() -> Unit)? = null
     @Volatile private var nextQueueAction: (() -> Unit)? = null
 
@@ -42,33 +33,10 @@ object PlayerController {
 
     internal fun sharedPlayer(context: Context): ExoPlayer = ensurePlayer(context)
 
-    /**
-     * Bind a MediaController to the service session. Media3 only publishes its
-     * automatic MediaStyle notification when a controller is connected.
-     */
-    private suspend fun ensureMediaController(context: Context): MediaController {
-        mediaController?.let { return it }
+    /** Start the session service from the foreground app; Media3 owns notification-controller binding. */
+    private fun ensurePlaybackService(context: Context) {
         val appContext = context.applicationContext
-        val future = mediaControllerFuture ?: MediaController.Builder(
-            appContext,
-            SessionToken(appContext, ComponentName(appContext, BlueMusicService::class.java)),
-        ).buildAsync().also { mediaControllerFuture = it }
-
-        return suspendCoroutine { continuation ->
-            future.addListener(
-                {
-                    try {
-                        val connected = future.get()
-                        mediaController = connected
-                        continuation.resume(connected)
-                    } catch (error: Exception) {
-                        mediaControllerFuture = null
-                        continuation.resumeWithException(error)
-                    }
-                },
-                ContextCompat.getMainExecutor(appContext),
-            )
-        }
+        appContext.startService(Intent(appContext, BlueMusicService::class.java))
     }
 
     private fun ensurePlayer(context: Context): ExoPlayer {
@@ -101,7 +69,8 @@ object PlayerController {
         artworkUrl: String?,
     ) {
         require(url.startsWith("https://")) { "The audio stream URL must use HTTPS." }
-        ensureMediaController(context)
+        val exo = ensurePlayer(context)
+        ensurePlaybackService(context)
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(headers)
@@ -118,15 +87,14 @@ object PlayerController {
             )
             .build()
         val mediaSource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
-        val exo = ensurePlayer(context)
         exo.setMediaSource(mediaSource)
         exo.prepare()
         exo.playWhenReady = true
     }
 
     suspend fun playLocal(context: Context, uri: android.net.Uri, title: String, artist: String, artworkUrl: String?) {
-        ensureMediaController(context)
         val exo = ensurePlayer(context)
+        ensurePlaybackService(context)
         val item = MediaItem.Builder()
             .setUri(uri)
             .setMediaMetadata(
@@ -182,7 +150,5 @@ object PlayerController {
     fun release() {
         player?.release()
         player = null
-        mediaController = null
-        mediaControllerFuture = null
     }
 }

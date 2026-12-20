@@ -46,6 +46,7 @@ internal data class MusicTrack(
 
 internal data class MusicShelf(val title: String, val tracks: List<MusicTrack>)
 internal data class HomeMusicPage(val shelves: List<MusicShelf>, val continuation: String?)
+internal data class MusicSearchPage(val tracks: List<MusicTrack>, val continuation: String?)
 
 internal data class ResolvedMusicStream(
     val url: String,
@@ -172,20 +173,108 @@ internal class MusicRepository(context: Context) {
         songs.values.toList()
     }
 
-    internal suspend fun searchSongs(query: String): List<MusicTrack> = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext emptyList()
-        val response = innerTube.search(
-            client = YouTubeClient.WEB_REMIX,
-            query = query.trim(),
-            setLogin = false,
-        )
+    internal suspend fun searchSongs(query: String, continuation: String? = null): MusicSearchPage = withContext(Dispatchers.IO) {
+        if (continuation.isNullOrBlank() && query.isBlank()) {
+            return@withContext MusicSearchPage(emptyList(), null)
+        }
+        val response = if (continuation.isNullOrBlank()) {
+            innerTube.search(
+                client = YouTubeClient.WEB_REMIX,
+                query = query.trim(),
+                setLogin = false,
+            )
+        } else {
+            innerTube.search(
+                client = YouTubeClient.WEB_REMIX,
+                continuation = continuation,
+                setLogin = false,
+            )
+        }
         val payload = response.bodyAsText()
         if (response.status.value !in 200..299) {
-            throw IOException("Music search failed: HTTP ${response.status.value}")
+            throw IOException("Music search failed: HTTP ${response.status.value}: ${extractError(payload)}")
         }
+        val root = JSONObject(payload)
         val songs = LinkedHashMap<String, MusicTrack>()
-        collectTracks(JSONObject(payload), songs)
-        songs.values.take(MAX_SEARCH_RESULTS)
+        collectSearchTracks(root, songs)
+        MusicSearchPage(songs.values.toList(), findSearchContinuation(root))
+    }
+
+    /** Mirrors Metrolist's result-section parsing: top cards, music shelves, and item sections. */
+    private fun collectSearchTracks(root: JSONObject, output: MutableMap<String, MusicTrack>) {
+        val tabContents = root.optJSONObject("contents")
+            ?.optJSONObject("tabbedSearchResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+        val sections = tabContents ?: findObject(root, "sectionListRenderer")?.optJSONArray("contents")
+        if (sections != null) {
+            for (index in 0 until sections.length()) {
+                val section = sections.optJSONObject(index) ?: continue
+                val cardShelf = section.optJSONObject("musicCardShelfRenderer")
+                if (cardShelf != null) {
+                    parseCardShelfTrack(cardShelf)?.let { output.putIfAbsent(it.videoId, it) }
+                    cardShelf.optJSONArray("contents")?.let { collectTracks(it, output) }
+                }
+                section.optJSONObject("musicShelfRenderer")?.let { collectTracks(it, output) }
+                section.optJSONObject("musicPlaylistShelfRenderer")?.let { collectTracks(it, output) }
+                section.optJSONObject("musicCarouselShelfRenderer")?.let { collectTracks(it, output) }
+                section.optJSONObject("itemSectionRenderer")?.optJSONArray("contents")?.let {
+                    collectTracks(it, output)
+                }
+            }
+        }
+        // Continuation responses and renderer variants can use a different wrapper.
+        if (output.isEmpty()) collectTracks(root, output)
+        root.optJSONObject("continuationContents")
+            ?.optJSONObject("musicShelfContinuation")
+            ?.let { collectTracks(it, output) }
+    }
+
+    private fun parseCardShelfTrack(cardShelf: JSONObject): MusicTrack? {
+        val titleObject = cardShelf.optJSONObject("title") ?: return null
+        val title = runsText(titleObject).trim()
+        if (title.isBlank()) return null
+        val titleNavigation = titleObject.optJSONArray("runs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("navigationEndpoint")
+        val navigation = cardShelf.optJSONObject("onTap") ?: titleNavigation
+        val videoId = findObject(navigation, "watchEndpoint")?.optString("videoId")
+            ?.takeIf { VIDEO_ID.matches(it) }
+            ?: findObject(cardShelf, "watchEndpoint")?.optString("videoId")?.takeIf { VIDEO_ID.matches(it) }
+            ?: return null
+        val subtitle = cardShelf.optJSONObject("subtitle")?.let(::runsText).orEmpty()
+        val artist = subtitle.substringAfter('•', subtitle).substringBefore(" · ").trim()
+            .ifBlank { "Unknown artist" }
+        val duration = cardShelf.optJSONObject("lengthText")?.let(::runsText).orEmpty()
+        return MusicTrack(videoId, title, artist, duration, findThumbnail(cardShelf))
+    }
+
+    private fun findSearchContinuation(root: JSONObject): String? {
+        val contents = root.optJSONObject("contents")
+            ?.optJSONObject("tabbedSearchResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+        if (contents != null) {
+            for (index in contents.length() - 1 downTo 0) {
+                val section = contents.optJSONObject(index) ?: continue
+                val shelf = section.optJSONObject("musicShelfRenderer")
+                    ?: section.optJSONObject("musicPlaylistShelfRenderer")
+                    ?: section.optJSONObject("musicCarouselShelfRenderer")
+                val token = shelf?.let(::findContinuation)
+                if (!token.isNullOrBlank()) return token
+            }
+        }
+        val continuationShelf = root.optJSONObject("continuationContents")
+            ?.optJSONObject("musicShelfContinuation")
+        return continuationShelf?.let(::findContinuation) ?: findContinuation(root)
     }
 
     internal suspend fun resolveAudio(videoId: String): ResolvedMusicStream {
@@ -363,8 +452,11 @@ internal class MusicRepository(context: Context) {
                 while (keys.hasNext()) {
                     val key = keys.next()
                     val child = node.opt(key)
-                    if (key == "musicResponsiveListItemRenderer" || key == "musicTwoRowItemRenderer") {
-                        if (child is JSONObject) parseTrack(child)?.let { output.putIfAbsent(it.videoId, it) }
+                    if (child is JSONObject && (key == "musicResponsiveListItemRenderer" || key == "musicTwoRowItemRenderer")) {
+                        parseTrack(child)?.let { output.putIfAbsent(it.videoId, it) }
+                    } else if (child is JSONObject && key == "musicCardShelfRenderer") {
+                        parseCardShelfTrack(child)?.let { output.putIfAbsent(it.videoId, it) }
+                        child.optJSONArray("contents")?.let { collectTracks(it, output) }
                     } else {
                         collectTracks(child, output)
                     }
@@ -380,6 +472,7 @@ internal class MusicRepository(context: Context) {
             ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
             ?.optJSONObject("text")?.let(::runsText)
             ?: item.optJSONObject("title")?.let(::runsText)
+            ?: item.optJSONObject("headline")?.let(::runsText)
             ?: return null
         if (title.isBlank()) return null
         val videoId = findObject(item, "watchEndpoint")?.optString("videoId")
@@ -388,7 +481,8 @@ internal class MusicRepository(context: Context) {
             ?: return null
         val subtitle = columns?.optJSONObject(1)
             ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-            ?.optJSONObject("text")?.let(::runsText).orEmpty()
+            ?.optJSONObject("text")?.let(::runsText)
+            ?: item.optJSONObject("subtitle")?.let(::runsText).orEmpty()
         val artist = subtitle.substringBefore(" · ").trim().ifBlank { "Unknown artist" }
         val duration = item.optJSONArray("fixedColumns")?.optJSONObject(0)
             ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")
@@ -476,7 +570,6 @@ internal class MusicRepository(context: Context) {
     private companion object {
         const val MAX_SABR_DOWNLOAD_BYTES = 512L * 1024L * 1024L
         const val MAX_PLAYLIST_PAGES = 200
-        const val MAX_SEARCH_RESULTS = 50
         const val MAX_HOME_RESULTS = 60
         val VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
     }
